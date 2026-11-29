@@ -30,7 +30,7 @@ FALLBACK_FEEDS = [
 router = Router()
 
 def clean_text(value):
-    value = re.sub(r"(?is)<(script|style).*?>.*?</\\1>", " ", value or "")
+    value = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", value or "")
     value = re.sub(r"(?s)<[^>]+>", " ", value)
     value = html.unescape(value)
     return re.sub(r"\s+", " ", value).strip()
