@@ -21,7 +21,7 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
-VIDEO_URLS = [x.strip() for x in re.split(r"[,;\\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
+VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
@@ -222,13 +222,13 @@ async def sources(message: Message):
 async def clips(message: Message):
     if not VIDEO_URLS:
         await message.answer(
-            "Inga videolänkar konfigurerade. Lägg till GTA_VIDEO_URLS i Render Environment.\\n"
+            "Inga videolänkar konfigurerade. Lägg till GTA_VIDEO_URLS i Render Environment.\n"
             "Använd endast offentliga klipp du har rätt att återanvända. Separera länkar med kommatecken."
         )
         return
     hosts = [urlparse(u).netloc for u in VIDEO_URLS if allowed_video_url(u)]
-    await message.answer("Videokällor: " + str(len(hosts)) + "\\n" + "\\n".join(hosts[:10]) +
-                         "\\n\\nBotten försöker hämta ett utdrag när du skriver /make.")
+    await message.answer("Videokällor: " + str(len(hosts)) + "\n" + "\n".join(hosts[:10]) +
+                         "\n\nBotten försöker hämta ett utdrag när du skriver /make.")
 
 @router.message(Command("make"))
 async def make(message: Message):
@@ -240,16 +240,16 @@ async def make(message: Message):
         return
     try:
         script = await make_script(articles)
-        await message.answer("📝 Manus:\\n\\n" + script[:3000])
+        await message.answer("📝 Manus:\n\n" + script[:3000])
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td) if VIDEO_URLS else (None, None)
             if VIDEO_URLS and clip is None:
                 await status.edit_text("Videokällan kunde inte hämtas. Försöker skapa klippet med befintligt material.")
             await asyncio.to_thread(render_video, script, output, clip)
-            sources = "\\n".join(f"• {a['title']}\\n{a['url']}" for a in articles[:3])
-            video_credit = ("\\n\\nVideokälla:\\n" + clip_url) if clip_url else "\\n\\nVideokälla: lokal fil eller animerad bakgrund."
-            caption = ("GTA VI Fact Short • Granska innan publicering.\\n\\nNyhetskällor:\\n" + sources + video_credit)
+            sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
+            video_credit = ("\n\nVideokälla:\n" + clip_url) if clip_url else "\n\nVideokälla: lokal fil eller animerad bakgrund."
+            caption = ("GTA VI Fact Short • Granska innan publicering.\n\nNyhetskällor:\n" + sources + video_credit)
             await message.answer_video(FSInputFile(output), caption=caption[:1024])
         await status.delete()
     except Exception as exc:
