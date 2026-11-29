@@ -21,6 +21,7 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
+VIDEO_URLS = [x.strip() for x in re.split(r"[,;\\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
@@ -118,7 +119,50 @@ async def make_script(articles):
         return f"GTA VI – en ny uppdatering att granska.\n\nKällans rubrik är: {first['title']}.\n\nI utdraget står: {excerpt[:450]}.\n\nDet här är vad källan faktiskt uppger. Läs originalet innan du drar egna slutsatser."
     return f"GTA VI – en ny artikel har publicerats.\n\nRubriken från {urlparse(first['feed']).netloc} lyder: {first['title']}.\n\nVi har bara rubriken i flödet och lägger därför inte till fler detaljer. Öppna källan för hela sammanhanget."
 
-def render_video(script, outpath):
+
+def allowed_video_url(url):
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        return urlparse(url).scheme in ("http", "https") and (
+            host == "youtu.be" or host.endswith(".youtube.com") or host == "youtube.com"
+            or host == "tiktok.com" or host.endswith(".tiktok.com")
+        )
+    except Exception:
+        return False
+
+def download_source_clip(urls, workdir):
+    """Download a short, publicly accessible clip from a configured source URL."""
+    for url in urls:
+        if not allowed_video_url(url):
+            logging.warning("Skipping unsupported video URL host")
+            continue
+        template = str(Path(workdir) / "source.%(ext)s")
+        command = [
+            "python", "-m", "yt_dlp", "--no-playlist", "--no-warnings",
+            "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
+            "--max-filesize", "150M", "--format", "bv*[height<=1080]+ba/b[height<=1080]",
+            "--download-sections", "*0-60", "--force-keyframes-at-cuts",
+            "--merge-output-format", "mp4", "--remux-video", "mp4",
+            "-o", template, url,
+        ]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=160)
+            candidates = [p for p in Path(workdir).glob("source.*")
+                          if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
+            if result.returncode == 0 and candidates:
+                candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
+                if candidates[0].stat().st_size > 100_000:
+                    logging.info("Downloaded video source host=%s", urlparse(url).netloc)
+                    return candidates[0], url
+            logging.warning("Video download failed for host=%s: %s",
+                           urlparse(url).netloc, (result.stderr or "")[-1000:])
+        except subprocess.TimeoutExpired:
+            logging.warning("Video download timed out for host=%s", urlparse(url).netloc)
+        except Exception:
+            logging.exception("Video downloader error")
+    return None, None
+
+def render_video(script, outpath, clip_path=None):
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script.replace("\n", " ")) if s.strip()][:7]
     if not sentences:
         sentences = [script[:200]]
@@ -138,8 +182,9 @@ def render_video(script, outpath):
         subtitle_path = str(srt).replace("\\", "/").replace(":", "\\:")
         # If the user has supplied rights-cleared footage, use it; otherwise generate
         # a self-contained animated graphic background, so no asset upload is required.
-        if CLIP.is_file():
-            inputs = ["-stream_loop", "-1", "-i", str(CLIP)]
+        selected_clip = Path(clip_path) if clip_path else CLIP
+        if selected_clip.is_file():
+            inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
             video_filter = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
         else:
             inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=1080x1920:r=30:d={duration}"]
@@ -172,6 +217,19 @@ async def sources(message: Message):
     configured = SOURCE_URLS or ["(GTA_SOURCE_URLS saknas; reservflöden används)"]
     await message.answer("Källor:\n" + "\n".join(configured) + "\n\nInbyggda reservflöden:\n" + "\n".join(FALLBACK_FEEDS))
 
+
+@router.message(Command("clips"))
+async def clips(message: Message):
+    if not VIDEO_URLS:
+        await message.answer(
+            "Inga videolänkar konfigurerade. Lägg till GTA_VIDEO_URLS i Render Environment.\\n"
+            "Använd endast offentliga klipp du har rätt att återanvända. Separera länkar med kommatecken."
+        )
+        return
+    hosts = [urlparse(u).netloc for u in VIDEO_URLS if allowed_video_url(u)]
+    await message.answer("Videokällor: " + str(len(hosts)) + "\\n" + "\\n".join(hosts[:10]) +
+                         "\\n\\nBotten försöker hämta ett utdrag när du skriver /make.")
+
 @router.message(Command("make"))
 async def make(message: Message):
     status = await message.answer("🔎 Hämtar GTA VI-artiklar och bygger klippet…")
@@ -182,12 +240,17 @@ async def make(message: Message):
         return
     try:
         script = await make_script(articles)
-        await message.answer("📝 Manus:\n\n" + script[:3000])
+        await message.answer("📝 Manus:\\n\\n" + script[:3000])
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
-            await asyncio.to_thread(render_video, script, output)
-            sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
-            await message.answer_video(FSInputFile(output), caption=("GTA VI Fact Short • Granska innan publicering.\n\nKällor:\n" + sources)[:1024])
+            clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td) if VIDEO_URLS else (None, None)
+            if VIDEO_URLS and clip is None:
+                await status.edit_text("Videokällan kunde inte hämtas. Försöker skapa klippet med befintligt material.")
+            await asyncio.to_thread(render_video, script, output, clip)
+            sources = "\\n".join(f"• {a['title']}\\n{a['url']}" for a in articles[:3])
+            video_credit = ("\\n\\nVideokälla:\\n" + clip_url) if clip_url else "\\n\\nVideokälla: lokal fil eller animerad bakgrund."
+            caption = ("GTA VI Fact Short • Granska innan publicering.\\n\\nNyhetskällor:\\n" + sources + video_credit)
+            await message.answer_video(FSInputFile(output), caption=caption[:1024])
         await status.delete()
     except Exception as exc:
         logging.exception("make command failed")
