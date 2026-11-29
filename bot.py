@@ -1,127 +1,222 @@
-import os, asyncio, logging, tempfile, subprocess, re
+import asyncio
+import html
+import logging
+import os
+import re
+import subprocess
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
+from xml.etree import ElementTree
+
 import aiohttp
 from aiogram import Bot, Dispatcher, Router
 from aiogram.filters import Command
-from aiogram.types import Message, FSInputFile
+from aiogram.types import FSInputFile, Message
 from dotenv import load_dotenv
 
 load_dotenv()
-logging.basicConfig(level=logging.INFO)
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-OPENAI_KEY = os.getenv("OPENAI_API_KEY", "")
-SOURCE_URLS = [u.strip() for u in os.getenv("GTA_SOURCE_URLS", "").split(",") if u.strip()]
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
+FALLBACK_FEEDS = [
+    "https://www.gamespot.com/feeds/news/",
+    "https://www.pcgamer.com/feeds.xml",
+    "https://www.rockstargames.com/newswire",
+]
 router = Router()
 
-async def fetch_sources():
-    """Fetch configured official/credible pages. Keep source URLs in the generated caption."""
-    chunks = []
-    timeout = aiohttp.ClientTimeout(total=18)
-    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent":"GTA-VI-FanNewsBot/1.0"}) as session:
-        for url in SOURCE_URLS[:5]:
-            try:
-                async with session.get(url) as r:
-                    if r.status != 200: continue
-                    html = await r.text()
-                    # Lightweight HTML-to-text extraction; keep it conservative.
-                    html = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html)
-                    text = re.sub(r"(?s)<[^>]+>", " ", html)
-                    text = re.sub(r"&nbsp;|&#39;|&quot;|&amp;", " ", text)
-                    text = re.sub(r"\\s+", " ", text).strip()
-                    if text: chunks.append(f"SOURCE: {url}\\nCONTENT: {text[:4500]}")
-            except Exception as e:
-                logging.warning("Source fetch failed %s: %s", url, e)
-    return chunks
+def clean_text(value):
+    value = re.sub(r"(?is)<(script|style).*?>.*?</\\1>", " ", value or "")
+    value = re.sub(r"(?s)<[^>]+>", " ", value)
+    value = html.unescape(value)
+    return re.sub(r"\s+", " ", value).strip()
 
-async def make_script(source_text):
-    if not OPENAI_KEY:
-        # Safe fallback: don't invent facts; make a sourced explainer prompt from fetched text.
-        return ("GTA VI-uppdatering: här är vad källan faktiskt säger. "
-                "Kolla källänken i beskrivningen och skilj bekräftade uppgifter från rykten. "
-                "Skriv gärna vad du vill att vi granskar härnäst.")
-    from openai import AsyncOpenAI
-    client = AsyncOpenAI(api_key=OPENAI_KEY)
-    response = await client.responses.create(
-        model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-        input=[
-            {"role":"system","content":
-             "Skriv ett svenskt, originellt 25-35 sekunders GTA VI nyhets-/faktascript. "
-             "Använd ENDAST verifierbara fakta i källtexten. Om uppgift saknas, säg det. "
-             "Inga leaks, inga påhittade rykten, inga falska påståenden. "
-             "Leverera en kort hook och 4-6 meningar, lätt att läsa som voiceover."},
-            {"role":"user","content":"Källmaterial:\n"+source_text}
-        ]
-    )
-    return response.output_text.strip()
+def parse_feed(body, source_url):
+    parsed = []
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        return parsed
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1].lower() not in ("item", "entry"):
+            continue
+        title = desc = link = ""
+        for child in list(node):
+            tag = child.tag.rsplit("}", 1)[-1].lower()
+            if tag == "title":
+                title = clean_text("".join(child.itertext()))
+            elif tag in ("description", "summary", "content", "encoded"):
+                desc = clean_text("".join(child.itertext())) or desc
+            elif tag == "link":
+                link = child.attrib.get("href", "") or (child.text or "").strip()
+        if not link:
+            link = source_url
+        if title:
+            parsed.append({"title": title, "description": desc[:1800], "url": link, "feed": source_url})
+    gta_pattern = re.compile(r"gta\s*(?:6|vi)|grand theft auto\s*(?:6|vi)", re.I)
+    return [x for x in parsed if gta_pattern.search(x["title"] + " " + x["description"])][:6]
+
+async def fetch_sources():
+    urls = list(dict.fromkeys(SOURCE_URLS + FALLBACK_FEEDS))
+    results, errors = [], []
+    timeout = aiohttp.ClientTimeout(total=18, connect=8)
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-FactShortBot/1.0)", "Accept": "application/rss+xml, application/atom+xml, application/xml, text/html, */*"}
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        for url in urls[:8]:
+            try:
+                p = urlparse(url)
+                if p.scheme not in ("http", "https") or not p.netloc:
+                    errors.append("Ogiltig URL")
+                    continue
+                async with session.get(url, allow_redirects=True) as response:
+                    if response.status != 200:
+                        errors.append(f"{p.netloc}: HTTP {response.status}")
+                        continue
+                    body = await response.text(errors="replace")
+                    articles = parse_feed(body, str(response.url))
+                    results.extend(articles)
+                    if not articles:
+                        logging.info("No matching RSS articles from %s", p.netloc)
+            except Exception as exc:
+                errors.append(f"{p.netloc}: {type(exc).__name__}")
+                logging.warning("Source fetch failed for %s (%s)", p.netloc, type(exc).__name__)
+    unique, seen = [], set()
+    for article in results:
+        key = article["url"] or article["title"]
+        if key not in seen:
+            seen.add(key)
+            unique.append(article)
+    return unique[:5], errors
+
+async def make_script(articles):
+    if not articles:
+        raise RuntimeError("RSS-källorna nådde fram men innehöll inga matchande GTA VI-artiklar.")
+    material = "\n\n".join(f"Rubrik: {a['title']}\nUtdrag: {a['description']}\nURL: {a['url']}" for a in articles[:4])
+    if OPENAI_KEY:
+        try:
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=OPENAI_KEY)
+            response = await client.responses.create(
+                model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+                input=[
+                    {"role": "system", "content": "Skriv ett svenskt, cirka 25 sekunders faktamanus för en GTA VI short. Använd ENDAST fakta i källutdragen. Inga spekulationer eller påhitt. Om utdragen är tunna, säg det. Kort hook och högst fem meningar."},
+                    {"role": "user", "content": material},
+                ],
+            )
+            text = response.output_text.strip()
+            if text:
+                return text
+        except Exception:
+            logging.exception("OpenAI script generation failed; use source-derived fallback")
+    first = articles[0]
+    excerpt = first["description"].strip()
+    if excerpt:
+        return f"GTA VI – en ny uppdatering att granska.\n\nKällans rubrik är: {first['title']}.\n\nI utdraget står: {excerpt[:450]}.\n\nDet här är vad källan faktiskt uppger. Läs originalet innan du drar egna slutsatser."
+    return f"GTA VI – en ny artikel har publicerats.\n\nRubriken från {urlparse(first['feed']).netloc} lyder: {first['title']}.\n\nVi har bara rubriken i flödet och lägger därför inte till fler detaljer. Öppna källan för hela sammanhanget."
 
 def render_video(script, outpath):
-    if not CLIP.exists():
-        raise RuntimeError("Lägg in en egen/licensierad vertikal gameplay- eller bakgrundsklippfil i assets/clip.mp4.")
-    # Split into subtitle cards by sentence; text file escaped for FFmpeg subtitles.
-    sentences = re.split(r'(?<=[.!?])\s+', script)
-    sentences = [s.strip() for s in sentences if s.strip()][:7]
-    duration = max(18, min(38, len(sentences)*4.5))
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script.replace("\n", " ")) if s.strip()][:7]
+    if not sentences:
+        sentences = [script[:200]]
+    duration = max(20, min(35, len(sentences) * 4.5))
     with tempfile.TemporaryDirectory() as td:
-        srt = Path(td)/"captions.srt"
+        srt = Path(td) / "captions.srt"
         def stamp(t):
-            h=int(t//3600); m=int((t%3600)//60); sec=t%60
-            return f"{h:02}:{m:02}:{sec:06.3f}".replace(".",",")
-        with srt.open("w", encoding="utf-8") as f:
+            h, rem = divmod(t, 3600)
+            m, sec = divmod(rem, 60)
+            return f"{int(h):02}:{int(m):02}:{sec:06.3f}".replace(".", ",")
+        with srt.open("w", encoding="utf-8") as file:
             for i, sentence in enumerate(sentences):
-                start=i*duration/max(1,len(sentences)); end=(i+1)*duration/max(1,len(sentences))
-                sentence=sentence.replace("--","—")
-                f.write(f"{i+1}\\n{stamp(start)} --> {stamp(end)}\\n{sentence}\\n\\n")
-        srt_path=str(srt).replace("\\\\","/").replace(":","\\\\:")
-        cmd=["ffmpeg","-y","-stream_loop","-1","-i",str(CLIP)]
-        if MUSIC.exists(): cmd += ["-stream_loop","-1","-i",str(MUSIC)]
-        vf=f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,subtitles='{srt_path}':force_style='FontName=Arial,FontSize=18,Outline=3,Shadow=1,Alignment=2,MarginV=170'"
-        cmd += ["-t",str(duration),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-pix_fmt","yuv420p"]
-        if MUSIC.exists():
-            cmd += ["-map","0:v:0","-map","1:a:0","-af","volume=0.16","-c:a","aac","-shortest"]
-        else: cmd += ["-an"]
-        cmd += [str(outpath)]
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+                start = i * duration / len(sentences)
+                end = (i + 1) * duration / len(sentences)
+                sentence = sentence.replace("--", "—")
+                file.write(f"{i+1}\n{stamp(start)} --> {stamp(end)}\n{sentence}\n\n")
+        subtitle_path = str(srt).replace("\\", "/").replace(":", "\\:")
+        # If the user has supplied rights-cleared footage, use it; otherwise generate
+        # a self-contained animated graphic background, so no asset upload is required.
+        if CLIP.is_file():
+            inputs = ["-stream_loop", "-1", "-i", str(CLIP)]
+            video_filter = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
+        else:
+            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=1080x1920:r=30:d={duration}"]
+            video_filter = (
+                "drawbox=x='mod(t*95,w)':y=0:w=240:h=h:color=0x6655ff@0.18:t=fill,"
+                "drawbox=x='mod(t*55+300,w)':y='h*0.18':w=90:h='h*0.64':color=0x22aaff@0.12:t=fill,"
+                f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
+            )
+        cmd = ["ffmpeg", "-y", *inputs]
+        music_exists = MUSIC.is_file()
+        if music_exists:
+            cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
+        cmd += ["-t", str(duration), "-vf", video_filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"]
+        if music_exists:
+            cmd += ["-map", "0:v:0", "-map", "1:a:0", "-af", "volume=0.15", "-c:a", "aac"]
+        else:
+            cmd += ["-an"]
+        cmd += ["-movflags", "+faststart", str(outpath)]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode:
+            logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
+            raise RuntimeError("FFmpeg misslyckades att skapa MP4. Se Render-loggen.")
 
 @router.message(Command("start"))
-async def start(m: Message):
-    await m.answer(
-        "🎮 GTA VI Shorts Studio\n\n"
-        "/make — skapa ett faktabaserat short\n"
-        "/sources — visa konfigurerade källor\n\n"
-        "Botten skickar en färdig MP4 till dig för granskning. "
-        "Publicering är manuell i första versionen."
-    )
+async def start(message: Message):
+    await message.answer("🎮 GTA VI Shorts Studio\n\n/make — skapa ett faktabaserat short\n/sources — visa källstatus\n\nMP4 skickas till dig för granskning. Publicering sker manuellt.")
 
 @router.message(Command("sources"))
-async def sources(m: Message):
-    await m.answer("Källor:\n" + ("\n".join(SOURCE_URLS) if SOURCE_URLS else
-                                  "Inga källor inställda ännu. Lägg till GTA_SOURCE_URLS i .env"))
+async def sources(message: Message):
+    configured = SOURCE_URLS or ["(GTA_SOURCE_URLS saknas; reservflöden används)"]
+    await message.answer("Källor:\n" + "\n".join(configured) + "\n\nInbyggda reservflöden:\n" + "\n".join(FALLBACK_FEEDS))
 
 @router.message(Command("make"))
-async def make(m: Message):
-    await m.answer("🔎 Hämtar källmaterial och bygger klippet…")
-    source_chunks = await fetch_sources()
-    if not source_chunks:
-        await m.answer("Kunde inte läsa källorna. Kontrollera GTA_SOURCE_URLS och försök igen.")
+async def make(message: Message):
+    status = await message.answer("🔎 Hämtar GTA VI-artiklar och bygger klippet…")
+    articles, errors = await fetch_sources()
+    if not articles:
+        detail = "\n".join(errors[:4]) or "Inga matchande artiklar hittades i RSS-flödena just nu."
+        await status.edit_text("Kunde inte hitta källmaterial.\n\n" + detail[:2500] + "\n\nFörsök igen lite senare.")
         return
-    script = await make_script("\n\n".join(source_chunks))
-    await m.answer("📝 Manus:\n\n"+script[:3500])
     try:
+        script = await make_script(articles)
+        await message.answer("📝 Manus:\n\n" + script[:3000])
         with tempfile.TemporaryDirectory() as td:
-            out=Path(td)/"gta_vi_short.mp4"
-            await asyncio.to_thread(render_video, script, out)
-            await m.answer_video(FSInputFile(out), caption="GTA VI fact short • Granska fakta och rättigheter före publicering.")
-    except Exception as e:
-        logging.exception("Render error")
-        await m.answer(f"Videorendering misslyckades: {e}")
+            output = Path(td) / "gta_vi_short.mp4"
+            await asyncio.to_thread(render_video, script, output)
+            sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
+            await message.answer_video(FSInputFile(output), caption=("GTA VI Fact Short • Granska innan publicering.\n\nKällor:\n" + sources)[:1024])
+        await status.delete()
+    except Exception as exc:
+        logging.exception("make command failed")
+        await status.edit_text("Kunde inte bygga klippet: " + str(exc)[:2000])
+
+async def health(request):
+    from aiohttp import web
+    return web.json_response({"status": "ok", "bot": "GtaViNewsBot", "telegram_token_set": bool(TOKEN)})
 
 async def main():
-    if not TOKEN: raise RuntimeError("Sätt TELEGRAM_BOT_TOKEN i .env")
-    bot=Bot(TOKEN); dp=Dispatcher(); dp.include_router(router)
-    await dp.start_polling(bot)
+    if not TOKEN:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN saknas i Render Environment")
+    from aiohttp import web
+    bot = Bot(TOKEN)
+    dispatcher = Dispatcher()
+    dispatcher.include_router(router)
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
+    await site.start()
+    logging.info("Render health endpoint listening on %s", os.getenv("PORT", "10000"))
+    try:
+        await dispatcher.start_polling(bot)
+    finally:
+        await runner.cleanup()
+        await bot.session.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
