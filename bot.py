@@ -317,7 +317,7 @@ def download_source_clip(urls, workdir):
                 if p.is_file() and p.stat().st_size > 100_000]
     if official:
         picked = random.choice(official)
-        logging.info("Using cached official Rockstar gameplay/trailer: %s", picked.name)
+        logging.info("Using cached GTA Town fan footage: %s", picked.name)
         return picked, "https://gtatown.com/creators/footage"
     for url in list(dict.fromkeys(urls))[:2]:
         if not allowed_video_url(url):
@@ -472,7 +472,7 @@ async def _make_job(message: Message):
             phase = "upload"
             await status.edit_text("📤 Videon är klar. Skickar den till Telegram…")
             sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
-            video_credit = ("\n\nGameplay-videokälla:\n" + clip_url) if clip_url else "\n\nGameplay-videokälla: Rockstar Games officiella mediaarkiv."
+            video_credit = ("\n\nVideokälla: GTA Town footage library\nFootage: Rockstar Games. via gtatown.com\n" + clip_url) if clip_url else "\n\nVideokälla: GTA Town footage library\nFootage: Rockstar Games. via gtatown.com"
             caption = ("GTA VI Fact Short • Granska innan publicering.\n\nNyhetskällor:\n" + sources + video_credit)
             await asyncio.wait_for(
                 message.answer_video(FSInputFile(output), caption=caption[:1024]),
