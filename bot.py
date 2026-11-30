@@ -172,7 +172,9 @@ def get_rockstar_clip_cache():
 
 def download_source_clip(urls, workdir):
     """Use cached official clips first; otherwise try configured source URLs."""
-    official = get_rockstar_clip_cache()
+    # Never download/extract a large media archive inside a user's /make request.
+    # A background startup task fills this cache; generation uses only ready files.
+    official = list(ROCKSTAR_CACHE.glob("*.mp4"))
     if official:
         picked = random.choice(official)
         logging.info("Using cached official Rockstar clip: %s", picked.name)
@@ -191,7 +193,7 @@ def download_source_clip(urls, workdir):
             "-o", template, url,
         ]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=35)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=12)
             candidates = [p for p in Path(workdir).glob("source.*")
                           if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
             if result.returncode == 0 and candidates:
@@ -332,6 +334,10 @@ async def main():
     site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
     await site.start()
     logging.info("Render health endpoint listening on %s", os.getenv("PORT", "10000"))
+
+    # Warm the official-footage cache asynchronously; /make never waits for this
+    # large archive operation and immediately falls back if clips are not ready.
+    asyncio.create_task(asyncio.to_thread(get_rockstar_clip_cache))
 
     # Keep the Telegram polling supervisor alive if polling unexpectedly exits.
     # Render may briefly overlap old/new instances during deploys, so conflicts
