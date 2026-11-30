@@ -26,9 +26,11 @@ MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
     "https://www.pcgamer.com/feeds.xml",
-    "https://www.rockstargames.com/newswire",
+    "https://feeds.feedburner.com/ign/news",
+    "https://feeds.feedburner.com/ign/games-all",
 ]
 router = Router()
+MAKE_LOCK = asyncio.Lock()
 
 def clean_text(value):
     value = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", value or "")
@@ -138,7 +140,7 @@ def download_source_clip(urls, workdir):
             continue
         template = str(Path(workdir) / "source.%(ext)s")
         command = [
-            "python", "-m", "yt_dlp", "--no-playlist", "--no-warnings",
+            "python", "-m", "yt_dlp", "--playlist-end", "1", "--no-warnings",
             "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
             "--max-filesize", "150M", "--format", "bv*[height<=1080]+ba/b[height<=1080]",
             "--download-sections", "*0-60", "--force-keyframes-at-cuts",
@@ -227,11 +229,18 @@ async def clips(message: Message):
         )
         return
     hosts = [urlparse(u).netloc for u in VIDEO_URLS if allowed_video_url(u)]
-    await message.answer("Videokällor: " + str(len(hosts)) + "\n" + "\n".join(hosts[:10]) +
-                         "\n\nBotten försöker hämta ett utdrag när du skriver /make.")
+    await message.answer("Videokällor (" + str(len(hosts)) + "):\n" + "\n".join(u for u in VIDEO_URLS if allowed_video_url(u))[:3500] +
+                         "\n\nBotten försöker hämta första tillgängliga källan vid /make. Kontrollera alltid licens och kreditering.")
 
 @router.message(Command("make"))
 async def make(message: Message):
+    if MAKE_LOCK.locked():
+        await message.answer("En video håller redan på att skapas. Vänta tills den är klar och försök igen.")
+        return
+    async with MAKE_LOCK:
+        await _make_job(message)
+
+async def _make_job(message: Message):
     status = await message.answer("🔎 Hämtar GTA VI-artiklar och bygger klippet…")
     articles, errors = await fetch_sources()
     if not articles:
