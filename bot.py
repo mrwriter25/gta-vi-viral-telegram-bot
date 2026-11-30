@@ -236,9 +236,9 @@ def render_video(script, outpath, clip_path=None):
         selected_clip = Path(clip_path) if clip_path else CLIP
         if selected_clip.is_file():
             inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-            video_filter = f"fps=20,scale=720:1280:force_original_aspect_ratio=increase:flags=bilinear,crop=720:1280,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
+            video_filter = f"fps=18,scale=540:960:force_original_aspect_ratio=increase:flags=bilinear,crop=540:960,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=18,Outline=2,Shadow=1,Alignment=2,MarginV=140'"
         else:
-            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=720x1280:r=20:d={duration}"]
+            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=540x960:r=18:d={duration}"]
             video_filter = (
                 "drawbox=x='mod(t*95,w)':y=0:w=240:h=1920:color=0x6655ff@0.18:t=fill,"
                 "drawbox=x='mod(t*55+300,w)':y='ih*0.18':w=90:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
@@ -254,8 +254,8 @@ def render_video(script, outpath, clip_path=None):
         else:
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(outpath)]
-        logging.info("FFmpeg started: 720x1280, 20fps, single-thread low-memory encode")
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
+        logging.info("FFmpeg started: 540x960, 18fps, single-thread low-memory encode")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=125)
         if proc.returncode:
             logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
             raise RuntimeError("FFmpeg misslyckades att skapa MP4. Se Render-loggen.")
@@ -322,7 +322,7 @@ async def _make_job(message: Message):
             await status.edit_text("⚡ Klippet är valt. Renderar MP4 med undertexter…")
             await asyncio.wait_for(
                 asyncio.to_thread(render_video, script, output, clip),
-                timeout=78,
+                timeout=140,
             )
             if not output.is_file() or output.stat().st_size < 100_000:
                 raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
