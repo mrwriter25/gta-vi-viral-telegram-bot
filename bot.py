@@ -189,8 +189,8 @@ def render_video(script, outpath, clip_path=None):
         else:
             inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=1080x1920:r=30:d={duration}"]
             video_filter = (
-                "drawbox=x='mod(t*95,w)':y=0:w=240:h=h:color=0x6655ff@0.18:t=fill,"
-                "drawbox=x='mod(t*55+300,w)':y='h*0.18':w=90:h='h*0.64':color=0x22aaff@0.12:t=fill,"
+                "drawbox=x='mod(t*95,w)':y=0:w=240:h=1920:color=0x6655ff@0.18:t=fill,"
+                "drawbox=x='mod(t*55+300,w)':y='ih*0.18':w=90:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
                 f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
             )
         cmd = ["ffmpeg", "-y", *inputs]
