@@ -223,6 +223,7 @@ def get_rockstar_clip_cache():
 
         search = tool_call("search_footage", arguments_for(
             search_tool, {"query": "GTA VI trailer cars Vice City gameplay"}))
+        logging.info("GTA Town footage search payload: %s", json.dumps(search, ensure_ascii=False)[:2400])
         shot_ids = []
         def find_ids(obj):
             if isinstance(obj, dict):
