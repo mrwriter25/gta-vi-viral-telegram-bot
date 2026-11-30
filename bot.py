@@ -269,24 +269,10 @@ def render_video(script, outpath, clip_path=None):
         cmd += ["-movflags", "+faststart", str(outpath)]
         logging.info("FFmpeg started: 360x640, 10fps, short low-memory encode")
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=55)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         except subprocess.TimeoutExpired:
-            logging.warning("Source-footage encode exceeded 55s; switching to fast generated background fallback")
-            fallback_filter = (
-                "drawbox=x='mod(t*35,w)':y=0:w=90:h=960:color=0x6655ff@0.18:t=fill,"
-                "drawbox=x='mod(t*22+120,w)':y='ih*0.18':w=45:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
-                f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
-            )
-            fallback_cmd = [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-filter_threads", "1", "-threads", "1",
-                "-f", "lavfi", "-i", f"color=c=0x101827:s=360x640:r=10:d={duration}",
-                "-t", str(duration), "-vf", fallback_filter,
-                "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
-                "-crf", "32", "-maxrate", "550k", "-bufsize", "1100k",
-                "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(outpath)
-            ]
-            proc = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=35)
+            logging.exception("Gameplay footage encode exceeded 70 seconds; no synthetic fallback will be produced")
+            raise RuntimeError("Renderingen av det riktiga GTA-klippet tog för lång tid. Ingen bakgrundsvideo ersätts.")
         if proc.returncode:
             logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
             raise RuntimeError("FFmpeg misslyckades även med reservrenderingen. Se Render-loggen.")
@@ -339,12 +325,12 @@ async def _make_job(message: Message):
         logging.info("/make script finished chars=%s", len(script))
 
         phase = "videokälla"
-        await status.edit_text("🎞️ Manus klart. Hämtar/ väljer videoklipp…")
+        await status.edit_text("🎮 Manus klart. Hämtar officiellt gameplay-klipp…")
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.wait_for(
                 asyncio.to_thread(download_source_clip, VIDEO_URLS, td),
-                timeout=15,
+                timeout=65,
             )
             if clip is None:
                 raise RuntimeError("Kunde inte hämta ett riktigt GTA VI-gameplayklipp från den officiella videocachen eller GTA_VIDEO_URLS. Ingen textbakgrund skickas.")
