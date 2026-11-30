@@ -137,92 +137,185 @@ def allowed_video_url(url):
         return False
 
 def get_rockstar_clip_cache():
-    """Fetch Rockstar's official ZIP, extracting only compact official trailer/gameplay MP4s."""
+    """Cache short GTA VI shots through GTA Town's public no-key MCP endpoint."""
+    import json
+    import urllib.request
+
     ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
-    valid_ext = (".mp4", ".mov", ".m4v")
-    # Keep only verified official full-trailer/gameplay clips, not character bio clips.
-    cached = [p for p in ROCKSTAR_CACHE.iterdir()
-              if p.is_file() and p.suffix.lower() == ".mp4"
-              and any(k in p.name.lower() for k in ("trailer", "gameplay", "extended"))]
+    cached = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
+              if p.is_file() and p.stat().st_size > 100_000]
     if cached:
-        logging.info("Official Rockstar trailer cache hit: %s files", len(cached))
+        logging.info("GTA Town footage cache hit: %s MP4 clips", len(cached))
         return cached
 
-    archive = ROCKSTAR_CACHE / "official_videos.zip"
+    endpoint = "https://gtatown.com/mcp"
+    session_id = None
+    rpc_id = 0
+
+    def parse_response(raw, content_type):
+        if "text/event-stream" in (content_type or "").lower():
+            events = [line[6:].strip() for line in raw.decode("utf-8", "replace").splitlines()
+                      if line.startswith("data:") and line[6:].strip()]
+            for event in reversed(events):
+                try:
+                    return json.loads(event)
+                except json.JSONDecodeError:
+                    pass
+            raise RuntimeError("MCP event stream did not contain JSON")
+        return json.loads(raw.decode("utf-8", "replace"))
+
+    def post(payload):
+        nonlocal session_id
+        headers = {"Content-Type": "application/json",
+                   "Accept": "application/json, text/event-stream",
+                   "User-Agent": "GtaViNewsBot/1.0"}
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        request = urllib.request.Request(endpoint, data=json.dumps(payload).encode(),
+                                        headers=headers)
+        with urllib.request.urlopen(request, timeout=20) as response:
+            session_id = response.headers.get("Mcp-Session-Id", session_id)
+            return parse_response(response.read(), response.headers.get("Content-Type", ""))
+
+    def tool_call(name, args):
+        nonlocal rpc_id
+        rpc_id += 1
+        result = post({"jsonrpc": "2.0", "id": rpc_id, "method": "tools/call",
+                       "params": {"name": name, "arguments": args}})
+        if result.get("error"):
+            raise RuntimeError(f"MCP {name}: {result['error']}")
+        return result.get("result", {})
+
     try:
-        import urllib.request
-        req = urllib.request.Request(
-            ROCKSTAR_CLIPS_ZIP,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                 "AppleWebKit/537.36 Chrome/124 Safari/537.36",
-                     "Accept": "application/zip,application/octet-stream,*/*"},
-        )
-        logging.info("Fetching official Rockstar media archive: %s", ROCKSTAR_CLIPS_ZIP)
-        with urllib.request.urlopen(req, timeout=45) as response:
-            ctype = response.headers.get("Content-Type", "")
-            logging.info("Rockstar archive response status=%s type=%s length=%s",
-                         getattr(response, "status", "?"), ctype,
-                         response.headers.get("Content-Length", "unknown"))
-            # Fail fast on HTML/error pages and cap archive to avoid disk/memory exhaustion.
-            if "html" in ctype.lower():
-                raise RuntimeError("Rockstar archive URL returned HTML, not ZIP")
-            total = 0
-            with archive.open("wb") as out:
-                while True:
-                    block = response.read(1024 * 512)
-                    if not block:
-                        break
-                    total += len(block)
-                    if total > 1_500_000_000:
-                        raise RuntimeError("Rockstar archive exceeds 1.5 GB safety limit")
-                    out.write(block)
-        logging.info("Rockstar ZIP downloaded bytes=%s", total)
-        with zipfile.ZipFile(archive) as zf:
-            infos = [i for i in zf.infolist() if not i.is_dir()
-                     and Path(i.filename).suffix.lower() in valid_ext]
-            logging.info("Rockstar ZIP contains %s video entries: %s",
-                         len(infos), [Path(i.filename).name for i in infos[:25]])
-            # Trailer 1/2 and other full trailer assets; avoid character promo clips.
-            eligible = [i for i in infos
-                        if any(k in Path(i.filename).name.lower()
-                               for k in ("trailer", "gameplay", "extended"))
-                        and 5_000_000 <= i.file_size <= 650_000_000]
-            logging.info("Rockstar official trailer candidates=%s: %s",
-                         len(eligible), [Path(i.filename).name for i in eligible])
-            for info in eligible[:4]:
-                target = ROCKSTAR_CACHE / Path(info.filename).name
-                if target.exists() and target.stat().st_size == info.file_size:
+        rpc_id = 1
+        init = post({"jsonrpc": "2.0", "id": rpc_id, "method": "initialize",
+                     "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                               "clientInfo": {"name": "GtaViNewsBot", "version": "1.0"}}})
+        if init.get("error"):
+            raise RuntimeError(str(init["error"]))
+        post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        rpc_id = 2
+        listing = post({"jsonrpc": "2.0", "id": rpc_id, "method": "tools/list", "params": {}})
+        tool_list = listing.get("result", {}).get("tools", [])
+        search_tool = next((t for t in tool_list if t.get("name") == "search_footage"), None)
+        clip_tool = next((t for t in tool_list if t.get("name") == "get_clip"), None)
+        if not search_tool or not clip_tool:
+            raise RuntimeError("GTA Town MCP search_footage/get_clip tools not found")
+
+        def arguments_for(tool, wanted):
+            props = tool.get("inputSchema", {}).get("properties", {})
+            args = {k: v for k, v in wanted.items() if k in props}
+            for key, spec in props.items():
+                if key not in args and spec.get("type") == "string" and any(
+                    term in key.lower() for term in ("query", "search", "text")
+                ):
+                    args[key] = wanted.get("query", "GTA VI trailer cars Vice City")
+                    break
+            for key, spec in props.items():
+                if key not in args and spec.get("type") == "integer" and any(
+                    term in key.lower() for term in ("limit", "count")
+                ):
+                    args[key] = 8
+            return args
+
+        search = tool_call("search_footage", arguments_for(
+            search_tool, {"query": "GTA VI trailer cars Vice City gameplay"}))
+        shot_ids = []
+        def find_ids(obj):
+            if isinstance(obj, dict):
+                for key, value in obj.items():
+                    if key.lower() in ("shot_id", "shotid", "clip_id", "clipid", "id") and isinstance(value, str):
+                        if re.fullmatch(r"[A-Za-z0-9_-]{3,60}", value):
+                            shot_ids.append(value)
+                    find_ids(value)
+            elif isinstance(obj, list):
+                for value in obj:
+                    find_ids(value)
+            elif isinstance(obj, str):
+                try:
+                    find_ids(json.loads(obj))
+                except Exception:
+                    shot_ids.extend(re.findall(
+                        r"\\b(?:t\\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\\b",
+                        obj, re.I))
+        find_ids(search)
+        shot_ids = list(dict.fromkeys(shot_ids))
+        logging.info("GTA Town search returned %s shot IDs", len(shot_ids))
+
+        def get_url(obj):
+            if isinstance(obj, dict):
+                for key, value in obj.items():
+                    if key.lower() in ("url", "download_url", "file_url", "video_url", "mp4_url", "href") and isinstance(value, str) and value.startswith("http"):
+                        return value
+                for value in obj.values():
+                    result = get_url(value)
+                    if result:
+                        return result
+            elif isinstance(obj, list):
+                for value in obj:
+                    result = get_url(value)
+                    if result:
+                        return result
+            elif isinstance(obj, str):
+                try:
+                    return get_url(json.loads(obj))
+                except Exception:
+                    match = re.search(r"https?://[^\\s\\\\"'<>]+", obj)
+                    return match.group(0).rstrip(".,)") if match else None
+            return None
+
+        for shot_id in shot_ids[:10]:
+            wanted = {"shot_id": shot_id, "id": shot_id, "clip_id": shot_id,
+                      "aspect_ratio": "9:16", "ratio": "9:16"}
+            args = arguments_for(clip_tool, wanted)
+            required = clip_tool.get("inputSchema", {}).get("required", [])
+            for key in required:
+                if key not in args and any(x in key.lower() for x in ("shot", "clip", "id")):
+                    args[key] = shot_id
+            try:
+                clip = tool_call("get_clip", args)
+                clip_url = get_url(clip)
+                if not clip_url:
+                    logging.warning("get_clip gave no direct file URL for %s", shot_id)
                     continue
-                with zf.open(info) as src, target.open("wb") as dst:
+                filename = "gtatown_" + re.sub(r"[^A-Za-z0-9_-]", "_", shot_id) + ".mp4"
+                target = ROCKSTAR_CACHE / filename
+                request = urllib.request.Request(clip_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(request, timeout=30) as response, target.open("wb") as out:
+                    total = 0
                     while True:
-                        block = src.read(1024 * 512)
+                        block = response.read(512 * 1024)
                         if not block:
                             break
-                        dst.write(block)
-                logging.info("Saved official trailer clip=%s bytes=%s",
-                             target.name, target.stat().st_size)
-        archive.unlink(missing_ok=True)
+                        total += len(block)
+                        if total > 80_000_000:
+                            raise RuntimeError("GTA Town clip exceeds 80 MB limit")
+                        out.write(block)
+                if target.stat().st_size > 100_000:
+                    logging.info("Cached GTA Town shot=%s bytes=%s", shot_id, target.stat().st_size)
+                    cached.append(target)
+                    if len(cached) >= 3:
+                        break
+                else:
+                    target.unlink(missing_ok=True)
+            except Exception:
+                logging.exception("Could not cache GTA Town shot %s", shot_id)
+        if not cached:
+            logging.warning("No downloadable MP4s returned by GTA Town footage API")
     except Exception as exc:
-        logging.exception("Official Rockstar ZIP cache error (%s): %s",
-                         type(exc).__name__, str(exc)[:400])
-        archive.unlink(missing_ok=True)
-
-    result = [p for p in ROCKSTAR_CACHE.iterdir()
-              if p.is_file() and p.suffix.lower() == ".mp4"
-              and any(k in p.name.lower() for k in ("trailer", "gameplay", "extended"))]
-    logging.info("Official GTA VI trailer cache completed: %s clips", len(result))
-    return result
+        logging.exception("GTA Town cache error (%s): %s", type(exc).__name__, str(exc)[:500])
+    return cached
 
 def download_source_clip(urls, workdir):
     """Use cached official clips first; otherwise try configured source URLs."""
     # Do not fetch the large Rockstar ZIP synchronously in /make.
     # Use already-cached official files; network source attempts have strict limits.
     official = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
-                if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
+                if p.is_file() and p.stat().st_size > 100_000]
     if official:
         picked = random.choice(official)
         logging.info("Using cached official Rockstar gameplay/trailer: %s", picked.name)
-        return picked, "https://www.rockstargames.com/VI/media/videos"
+        return picked, "https://gtatown.com/creators/footage"
     for url in list(dict.fromkeys(urls))[:2]:
         if not allowed_video_url(url):
             logging.warning("Skipping unsupported video URL host")
