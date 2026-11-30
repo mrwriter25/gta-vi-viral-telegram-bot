@@ -187,32 +187,29 @@ def get_rockstar_clip_cache():
 
 def download_source_clip(urls, workdir):
     """Use cached official clips first; otherwise try configured source URLs."""
-    # Never download/extract a large media archive inside a user's /make request.
-    # A background startup task fills this cache; generation uses only ready files.
+    # Do not fetch the large Rockstar ZIP synchronously in /make.
+    # Use already-cached official files; network source attempts have strict limits.
     official = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
                 if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
-    if not official:
-        logging.warning("No official gameplay file cached at startup; retrying Rockstar ZIP now")
-        official = get_rockstar_clip_cache()
     if official:
         picked = random.choice(official)
         logging.info("Using cached official Rockstar gameplay/trailer: %s", picked.name)
         return picked, "https://www.rockstargames.com/VI/media/videos"
-    for url in urls:
+    for url in list(dict.fromkeys(urls))[:2]:
         if not allowed_video_url(url):
             logging.warning("Skipping unsupported video URL host")
             continue
         template = str(Path(workdir) / "source.%(ext)s")
         command = [
             "python", "-m", "yt_dlp", "--playlist-end", "1", "--no-warnings",
-            "--socket-timeout", "8", "--retries", "0", "--fragment-retries", "0",
+            "--socket-timeout", "4", "--retries", "0", "--fragment-retries", "0", "--extractor-retries", "0",
             "--max-filesize", "350M", "--format", "bv*[height<=720][ext=mp4]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]",
-            "--download-sections", "*00:00:10-00:00:35", "--force-keyframes-at-cuts",
+            "--download-sections", "*00:00:08-00:00:20", "--force-keyframes-at-cuts",
             "--merge-output-format", "mp4", "--remux-video", "mp4",
             "-o", template, url,
         ]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=55)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=14)
             candidates = [p for p in Path(workdir).glob("source.*")
                           if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
             if result.returncode == 0 and candidates:
@@ -333,10 +330,10 @@ async def _make_job(message: Message):
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.wait_for(
                 asyncio.to_thread(download_source_clip, VIDEO_URLS, td),
-                timeout=65,
+                timeout=38,
             )
             if clip is None:
-                raise RuntimeError("Kunde inte hämta ett riktigt GTA VI-gameplayklipp från den officiella videocachen eller GTA_VIDEO_URLS. Ingen textbakgrund skickas.")
+                raise RuntimeError("Videokällorna svarade inte inom tidsgränsen eller blockerade Render. Lägg till en fungerande offentlig gameplay-videolänk i Render → Environment → GTA_VIDEO_URLS (högst två länkar testas per /make). Ingen bakgrundsvideo skickas.")
 
             phase = "render"
             await status.edit_text("⚡ Klippet är valt. Renderar MP4 med undertexter…")
