@@ -297,8 +297,8 @@ async def _make_job(message: Message):
         articles, errors = await asyncio.wait_for(fetch_sources(), timeout=12)
         logging.info("/make RSS finished articles=%s errors=%s", len(articles), len(errors))
         if not articles:
-            detail = "\\n".join(errors[:4]) or "Inga matchande GTA VI-artiklar hittades just nu."
-            await status.edit_text("Kunde inte hitta källmaterial.\\n\\n" + detail[:2200])
+            detail = "\n".join(errors[:4]) or "Inga matchande GTA VI-artiklar hittades just nu."
+            await status.edit_text("Kunde inte hitta källmaterial.\n\n" + detail[:2200])
             return
 
         phase = "manus"
@@ -329,9 +329,9 @@ async def _make_job(message: Message):
 
             phase = "upload"
             await status.edit_text("📤 Videon är klar. Skickar den till Telegram…")
-            sources = "\\n".join(f"• {a['title']}\\n{a['url']}" for a in articles[:3])
-            video_credit = ("\\n\\nVideokälla:\\n" + clip_url) if clip_url else "\\n\\nVideokälla: lokal fil eller animerad bakgrund."
-            caption = ("GTA VI Fact Short • Granska innan publicering.\\n\\nNyhetskällor:\\n" + sources + video_credit)
+            sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
+            video_credit = ("\n\nVideokälla:\n" + clip_url) if clip_url else "\n\nVideokälla: lokal fil eller animerad bakgrund."
+            caption = ("GTA VI Fact Short • Granska innan publicering.\n\nNyhetskällor:\n" + sources + video_credit)
             await asyncio.wait_for(
                 message.answer_video(FSInputFile(output), caption=caption[:1024]),
                 timeout=90,
@@ -341,7 +341,7 @@ async def _make_job(message: Message):
     except asyncio.TimeoutError:
         logging.exception("/make timeout at phase=%s", phase)
         await status.edit_text(
-            f"⏱️ /make tog för lång tid i steget: {phase}.\\n"
+            f"⏱️ /make tog för lång tid i steget: {phase}.\n"
             "Försök igen. Jag har lagt in timeout så boten inte ska fastna utan svar."
         )
     except Exception as exc:
