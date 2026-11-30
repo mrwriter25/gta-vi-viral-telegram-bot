@@ -175,7 +175,10 @@ def get_rockstar_clip_cache():
                                         headers=headers)
         with urllib.request.urlopen(request, timeout=20) as response:
             session_id = response.headers.get("Mcp-Session-Id", session_id)
-            return parse_response(response.read(), response.headers.get("Content-Type", ""))
+            raw = response.read()
+            if not raw:
+                return {}
+            return parse_response(raw, response.headers.get("Content-Type", ""))
 
     def tool_call(name, args):
         nonlocal rpc_id
@@ -236,7 +239,7 @@ def get_rockstar_clip_cache():
                     find_ids(json.loads(obj))
                 except Exception:
                     shot_ids.extend(re.findall(
-                        r"\\b(?:t\\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\\b",
+                        r"\b(?:t\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\b",
                         obj, re.I))
         find_ids(search)
         shot_ids = list(dict.fromkeys(shot_ids))
@@ -260,7 +263,7 @@ def get_rockstar_clip_cache():
                 try:
                     return get_url(json.loads(obj))
                 except Exception:
-                    match = re.search(r"https?://[^\\s\\\\"'<>]+", obj)
+                    match = re.search(r'https?://[^\s<>"]+', obj)
                     return match.group(0).rstrip(".,)") if match else None
             return None
 
