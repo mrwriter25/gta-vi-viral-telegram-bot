@@ -222,7 +222,7 @@ def get_rockstar_clip_cache():
             return args
 
         search = tool_call("search_footage", arguments_for(
-            search_tool, {"query": "GTA VI trailer cars Vice City gameplay"}))
+            search_tool, {"query": "GTA VI Rockstar official Trailer 2 car driving"}))
         logging.info("GTA Town footage search payload: %s", json.dumps(search, ensure_ascii=False)[:2400])
         shot_ids = []
         def find_ids(obj):
@@ -239,8 +239,11 @@ def get_rockstar_clip_cache():
                 try:
                     find_ids(json.loads(obj))
                 except Exception:
+                    for line in obj.splitlines():
+                        if "rockstar games" in line.lower():
+                            shot_ids.extend(re.findall(r"\\(([a-z]\\d{2,3}-\\d{2,4})\\)", line, re.I))
                     shot_ids.extend(re.findall(
-                        r"\b(?:t\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\b",
+                        r"\\b(?:t\\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\\b",
                         obj, re.I))
         find_ids(search)
         shot_ids = list(dict.fromkeys(shot_ids))
