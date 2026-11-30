@@ -240,9 +240,9 @@ def render_video(script, outpath, clip_path=None):
         else:
             inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=360x640:r=10:d={duration}"]
             video_filter = (
-                "drawbox=x='mod(t*95,w)':y=0:w=240:h=1920:color=0x6655ff@0.18:t=fill,"
-                "drawbox=x='mod(t*55+300,w)':y='ih*0.18':w=90:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
-                f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
+                "drawbox=x='mod(t*35,w)':y=0:w=90:h=960:color=0x6655ff@0.18:t=fill,"
+                "drawbox=x='mod(t*22+120,w)':y='ih*0.18':w=45:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
+                f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
             )
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1", *inputs]
         music_exists = MUSIC.is_file()
