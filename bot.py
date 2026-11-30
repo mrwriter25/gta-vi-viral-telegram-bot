@@ -5,6 +5,8 @@ import os
 import re
 import subprocess
 import tempfile
+import zipfile
+import random
 from pathlib import Path
 from urllib.parse import urlparse
 from xml.etree import ElementTree
@@ -21,6 +23,8 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
+ROCKSTAR_CLIPS_ZIP = "https://media-rockstargames-com.akamaized.net/VI/downloads/videos/GTAVI_Videos.zip"
+ROCKSTAR_CACHE = Path("assets/rockstar_clips")
 VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
 FALLBACK_FEEDS = [
@@ -132,8 +136,48 @@ def allowed_video_url(url):
     except Exception:
         return False
 
+def get_rockstar_clip_cache():
+    """Fetch Rockstar's public archive and cache all short character/cover clips."""
+    ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
+    cached = list(ROCKSTAR_CACHE.glob('*.mp4'))
+    if cached:
+        return cached
+    archive = ROCKSTAR_CACHE / 'official_clips.zip'
+    try:
+        import urllib.request
+        req = urllib.request.Request(ROCKSTAR_CLIPS_ZIP, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=90) as response, archive.open('wb') as out:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block: break
+                out.write(block)
+        with zipfile.ZipFile(archive) as zf:
+            names = zf.namelist()
+            keys = ('cover', 'jason', 'lucia', 'cal', 'boobie', 'dre', 'dimez', 'raul', 'brian')
+            for name in names:
+                base = Path(name).name.lower()
+                if not base.endswith('.mp4') or not any(k in base for k in keys): continue
+                info = zf.getinfo(name)
+                if info.file_size > 120 * 1024 * 1024: continue
+                target = ROCKSTAR_CACHE / Path(name).name
+                with zf.open(name) as src, target.open('wb') as dst:
+                    while True:
+                        block = src.read(1024 * 1024)
+                        if not block: break
+                        dst.write(block)
+        archive.unlink(missing_ok=True)
+    except Exception:
+        logging.exception('Official Rockstar short-clip download failed')
+        archive.unlink(missing_ok=True)
+    return list(ROCKSTAR_CACHE.glob('*.mp4'))
+
 def download_source_clip(urls, workdir):
-    """Download a short, publicly accessible clip from a configured source URL."""
+    """Use cached official clips first; otherwise try configured source URLs."""
+    official = get_rockstar_clip_cache()
+    if official:
+        picked = random.choice(official)
+        logging.info("Using cached official Rockstar clip: %s", picked.name)
+        return picked, "https://www.rockstargames.com/VI/media/videos"
     for url in urls:
         if not allowed_video_url(url):
             logging.warning("Skipping unsupported video URL host")
@@ -255,7 +299,7 @@ async def _make_job(message: Message):
         script = await make_script(articles)
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
-            clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td) if VIDEO_URLS else (None, None)
+            clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td)
             if VIDEO_URLS and clip is None:
                 logging.info("No configured video source was downloadable; rendering with the configured local clip if present, otherwise the built-in animated background.")
             await asyncio.to_thread(render_video, script, output, clip)
