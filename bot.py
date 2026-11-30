@@ -240,13 +240,20 @@ def get_rockstar_clip_cache():
                 try:
                     find_ids(json.loads(obj))
                 except Exception:
+                    # GTA Town returns structured tool output as human-readable text.
+                    # Parse IDs and direct MP4 links independently; do not require
+                    # the word "Rockstar Games" on the same line as the link.
                     for line in obj.splitlines():
-                        if "rockstar games" in line.lower():
-                            ids_on_line = re.findall(r"\(([a-z]{1,3}\d{0,3}-\d{2,4})\)", line, re.I)
-                            shot_ids.extend(ids_on_line)
-                            mp4_match = re.search(r"MP4: (https?://[^ <>]+)", line)
-                            if ids_on_line and mp4_match:
-                                direct_clip_urls[ids_on_line[0]] = mp4_match.group(1).rstrip(".,)")
+                        ids_on_line = re.findall(r"\(([a-z]{1,3}\d{0,3}-\d{2,4})\)", line, re.I)
+                        shot_ids.extend(ids_on_line)
+                        mp4_match = re.search(r"MP4:\s*(https?://[^\s<>]+)", line, re.I)
+                        if mp4_match:
+                            url = mp4_match.group(1).rstrip(".,)")
+                            if ids_on_line:
+                                direct_clip_urls[ids_on_line[0]] = url
+                    # Fallback across line breaks / markdown variants.
+                    for match in re.finditer(r"\(([a-z]{1,3}\d{0,3}-\d{2,4})\).*?MP4:\s*(https?://[^\s<>]+)", obj, re.I | re.S):
+                        direct_clip_urls[match.group(1)] = match.group(2).rstrip(".,)")
         find_ids(search)
         shot_ids = list(dict.fromkeys(shot_ids))
         logging.info("GTA Town search returned %s shot IDs", len(shot_ids))
