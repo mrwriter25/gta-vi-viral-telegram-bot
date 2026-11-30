@@ -236,24 +236,25 @@ def render_video(script, outpath, clip_path=None):
         selected_clip = Path(clip_path) if clip_path else CLIP
         if selected_clip.is_file():
             inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-            video_filter = f"scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
+            video_filter = f"fps=20,scale=720:1280:force_original_aspect_ratio=increase:flags=bilinear,crop=720:1280,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
         else:
-            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=720x1280:r=25:d={duration}"]
+            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=720x1280:r=20:d={duration}"]
             video_filter = (
                 "drawbox=x='mod(t*95,w)':y=0:w=240:h=1920:color=0x6655ff@0.18:t=fill,"
                 "drawbox=x='mod(t*55+300,w)':y='ih*0.18':w=90:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
                 f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
             )
-        cmd = ["ffmpeg", "-y", *inputs]
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1", *inputs]
         music_exists = MUSIC.is_file()
         if music_exists:
             cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
-        cmd += ["-t", str(duration), "-vf", video_filter, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-pix_fmt", "yuv420p"]
+        cmd += ["-t", str(duration), "-vf", video_filter, "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "28", "-maxrate", "1800k", "-bufsize", "3600k", "-pix_fmt", "yuv420p"]
         if music_exists:
             cmd += ["-map", "0:v:0", "-map", "1:a:0", "-af", "volume=0.15", "-c:a", "aac"]
         else:
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(outpath)]
+        logging.info("FFmpeg started: 720x1280, 20fps, single-thread low-memory encode")
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         if proc.returncode:
             logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
