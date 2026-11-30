@@ -23,8 +23,8 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
-ROCKSTAR_CLIPS_ZIP = "https://media-rockstargames-com.akamaized.net/VI/downloads/videos/GTAVI_Videos.zip"
-GAMEPLAY_KEYWORDS = ("gameplay", "trailer", "extended", "launch", "out now", "game play")
+ROCKSTAR_CLIPS_ZIP = "https://media.rockstargames.com/VI/downloads/videos/GTAVI_Videos.zip"
+GAMEPLAY_KEYWORDS = ("gameplay", "game-play", "trailer", "extended", "launch", "out now", "out_now", "pre-load")
 ROCKSTAR_CACHE = Path("assets/rockstar_clips")
 VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
@@ -191,9 +191,12 @@ def download_source_clip(urls, workdir):
     # A background startup task fills this cache; generation uses only ready files.
     official = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
                 if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
+    if not official:
+        logging.warning("No official gameplay file cached at startup; retrying Rockstar ZIP now")
+        official = get_rockstar_clip_cache()
     if official:
         picked = random.choice(official)
-        logging.info("Using cached official Rockstar clip: %s", picked.name)
+        logging.info("Using cached official Rockstar gameplay/trailer: %s", picked.name)
         return picked, "https://www.rockstargames.com/VI/media/videos"
     for url in urls:
         if not allowed_video_url(url):
@@ -219,8 +222,8 @@ def download_source_clip(urls, workdir):
                     return candidates[0], url
             diagnostic = (result.stderr or "") + "\n" + (result.stdout or "")
             if "Sign in to confirm" in diagnostic or "not a bot" in diagnostic.lower():
-                logging.warning("YouTube blocked automated download (login/cookie verification); stopping source attempts and using fallback video.")
-                break
+                logging.warning("This video host requires verification; skipping URL and trying the next configured source.")
+                continue
             logging.warning("Video download failed for host=%s: %s",
                            urlparse(url).netloc, diagnostic[-600:])
         except subprocess.TimeoutExpired:
