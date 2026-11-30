@@ -105,7 +105,7 @@ async def make_script(articles):
     if OPENAI_KEY:
         try:
             from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=OPENAI_KEY)
+            client = AsyncOpenAI(api_key=OPENAI_KEY, timeout=18.0, max_retries=0)
             response = await client.responses.create(
                 model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
                 input=[
@@ -254,7 +254,7 @@ def render_video(script, outpath, clip_path=None):
         else:
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(outpath)]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         if proc.returncode:
             logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
             raise RuntimeError("FFmpeg misslyckades att skapa MP4. Se Render-loggen.")
@@ -290,28 +290,66 @@ async def make(message: Message):
         await _make_job(message)
 
 async def _make_job(message: Message):
-    status = await message.answer("🔎 Hämtar GTA VI-artiklar och bygger klippet…")
-    articles, errors = await fetch_sources()
-    if not articles:
-        detail = "\n".join(errors[:4]) or "Inga matchande artiklar hittades i RSS-flödena just nu."
-        await status.edit_text("Kunde inte hitta källmaterial.\n\n" + detail[:2500] + "\n\nFörsök igen lite senare.")
-        return
+    status = await message.answer("⏳ /make startat — hämtar nyhetskällor…")
+    phase = "RSS"
     try:
-        script = await make_script(articles)
+        logging.info("/make started chat_id=%s", message.chat.id)
+        articles, errors = await asyncio.wait_for(fetch_sources(), timeout=12)
+        logging.info("/make RSS finished articles=%s errors=%s", len(articles), len(errors))
+        if not articles:
+            detail = "\\n".join(errors[:4]) or "Inga matchande GTA VI-artiklar hittades just nu."
+            await status.edit_text("Kunde inte hitta källmaterial.\\n\\n" + detail[:2200])
+            return
+
+        phase = "manus"
+        await status.edit_text("📰 Källor hittade. Skriver ett kort faktamanus…")
+        script = await asyncio.wait_for(make_script(articles), timeout=22)
+        logging.info("/make script finished chars=%s", len(script))
+
+        phase = "videokälla"
+        await status.edit_text("🎞️ Manus klart. Hämtar/ väljer videoklipp…")
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
-            clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS[:1], td)
+            clip, clip_url = await asyncio.wait_for(
+                asyncio.to_thread(download_source_clip, VIDEO_URLS[:1], td),
+                timeout=15,
+            )
             if VIDEO_URLS and clip is None:
-                logging.info("No configured video source was downloadable; rendering with the configured local clip if present, otherwise the built-in animated background.")
-            await asyncio.to_thread(render_video, script, output, clip)
-            sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
-            video_credit = ("\n\nVideokälla:\n" + clip_url) if clip_url else "\n\nVideokälla: lokal fil eller animerad bakgrund."
-            caption = ("GTA VI Fact Short • Granska innan publicering.\n\nNyhetskällor:\n" + sources + video_credit)
-            await message.answer_video(FSInputFile(output), caption=caption[:1024])
+                logging.info("/make source download unavailable; use local/animated fallback")
+
+            phase = "render"
+            await status.edit_text("⚡ Klippet är valt. Renderar MP4 med undertexter…")
+            await asyncio.wait_for(
+                asyncio.to_thread(render_video, script, output, clip),
+                timeout=78,
+            )
+            if not output.is_file() or output.stat().st_size < 100_000:
+                raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
+            logging.info("/make render finished size=%s", output.stat().st_size)
+
+            phase = "upload"
+            await status.edit_text("📤 Videon är klar. Skickar den till Telegram…")
+            sources = "\\n".join(f"• {a['title']}\\n{a['url']}" for a in articles[:3])
+            video_credit = ("\\n\\nVideokälla:\\n" + clip_url) if clip_url else "\\n\\nVideokälla: lokal fil eller animerad bakgrund."
+            caption = ("GTA VI Fact Short • Granska innan publicering.\\n\\nNyhetskällor:\\n" + sources + video_credit)
+            await asyncio.wait_for(
+                message.answer_video(FSInputFile(output), caption=caption[:1024]),
+                timeout=90,
+            )
         await status.delete()
+        logging.info("/make completed successfully")
+    except asyncio.TimeoutError:
+        logging.exception("/make timeout at phase=%s", phase)
+        await status.edit_text(
+            f"⏱️ /make tog för lång tid i steget: {phase}.\\n"
+            "Försök igen. Jag har lagt in timeout så boten inte ska fastna utan svar."
+        )
     except Exception as exc:
-        logging.exception("make command failed")
-        await status.edit_text("Kunde inte bygga klippet: " + str(exc)[:2000])
+        logging.exception("/make failed at phase=%s", phase)
+        try:
+            await status.edit_text(f"❌ /make misslyckades i steget {phase}: {str(exc)[:1200]}")
+        except Exception:
+            logging.exception("Could not update /make status message")
 
 async def health(request):
     from aiohttp import web
