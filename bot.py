@@ -225,6 +225,7 @@ def get_rockstar_clip_cache():
             search_tool, {"query": "GTA VI Rockstar official Trailer 2 car driving"}))
         logging.info("GTA Town footage search payload: %s", json.dumps(search, ensure_ascii=False)[:2400])
         shot_ids = []
+        direct_clip_urls = {}
         def find_ids(obj):
             if isinstance(obj, dict):
                 for key, value in obj.items():
@@ -241,10 +242,11 @@ def get_rockstar_clip_cache():
                 except Exception:
                     for line in obj.splitlines():
                         if "rockstar games" in line.lower():
-                            shot_ids.extend(re.findall(r"\(([a-z]\d{2,3}-\d{2,4})\)", line, re.I))
-                    shot_ids.extend(re.findall(
-                        r"\b(?:t\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\b",
-                        obj, re.I))
+                            ids_on_line = re.findall(r"\(([a-z]{1,3}\d{0,3}-\d{2,4})\)", line, re.I)
+                            shot_ids.extend(ids_on_line)
+                            mp4_match = re.search(r"MP4: (https?://[^ <>]+)", line)
+                            if ids_on_line and mp4_match:
+                                direct_clip_urls[ids_on_line[0]] = mp4_match.group(1).rstrip(".,)")
         find_ids(search)
         shot_ids = list(dict.fromkeys(shot_ids))
         logging.info("GTA Town search returned %s shot IDs", len(shot_ids))
@@ -280,8 +282,10 @@ def get_rockstar_clip_cache():
                 if key not in args and any(x in key.lower() for x in ("shot", "clip", "id")):
                     args[key] = shot_id
             try:
-                clip = tool_call("get_clip", args)
-                clip_url = get_url(clip)
+                clip_url = direct_clip_urls.get(shot_id)
+                if not clip_url:
+                    clip = tool_call("get_clip", args)
+                    clip_url = get_url(clip)
                 if not clip_url:
                     logging.warning("get_clip gave no direct file URL for %s", shot_id)
                     continue
