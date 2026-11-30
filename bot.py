@@ -275,7 +275,7 @@ def render_video(script, outpath, clip_path=None):
             raise RuntimeError("Renderingen av det riktiga GTA-klippet tog för lång tid. Ingen bakgrundsvideo ersätts.")
         if proc.returncode:
             logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
-            raise RuntimeError("FFmpeg misslyckades även med reservrenderingen. Se Render-loggen.")
+            raise RuntimeError("FFmpeg kunde inte koda det riktiga GTA VI-klippet. Se Render-loggen för codec-/resursfelet.")
 
 @router.message(Command("start"))
 async def start(message: Message):
