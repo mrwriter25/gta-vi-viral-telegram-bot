@@ -137,53 +137,81 @@ def allowed_video_url(url):
         return False
 
 def get_rockstar_clip_cache():
-    """Fetch Rockstar's public archive and cache all short character/cover clips."""
+    """Fetch Rockstar's official ZIP, extracting only compact official trailer/gameplay MP4s."""
     ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
-    # Ignore the old character-promo cache: it is not gameplay footage.
-    cached = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
-              if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
+    valid_ext = (".mp4", ".mov", ".m4v")
+    # Keep only verified official full-trailer/gameplay clips, not character bio clips.
+    cached = [p for p in ROCKSTAR_CACHE.iterdir()
+              if p.is_file() and p.suffix.lower() == ".mp4"
+              and any(k in p.name.lower() for k in ("trailer", "gameplay", "extended"))]
     if cached:
+        logging.info("Official Rockstar trailer cache hit: %s files", len(cached))
         return cached
-    # Delete stale promo-only assets so the bot cannot randomly select them.
-    for stale in ROCKSTAR_CACHE.glob("*.mp4"):
-        if stale not in cached:
-            stale.unlink(missing_ok=True)
-    archive = ROCKSTAR_CACHE / 'official_clips.zip'
+
+    archive = ROCKSTAR_CACHE / "official_videos.zip"
     try:
         import urllib.request
-        req = urllib.request.Request(ROCKSTAR_CLIPS_ZIP, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=90) as response, archive.open('wb') as out:
-            while True:
-                block = response.read(1024 * 1024)
-                if not block: break
-                out.write(block)
+        req = urllib.request.Request(
+            ROCKSTAR_CLIPS_ZIP,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                 "AppleWebKit/537.36 Chrome/124 Safari/537.36",
+                     "Accept": "application/zip,application/octet-stream,*/*"},
+        )
+        logging.info("Fetching official Rockstar media archive: %s", ROCKSTAR_CLIPS_ZIP)
+        with urllib.request.urlopen(req, timeout=45) as response:
+            ctype = response.headers.get("Content-Type", "")
+            logging.info("Rockstar archive response status=%s type=%s length=%s",
+                         getattr(response, "status", "?"), ctype,
+                         response.headers.get("Content-Length", "unknown"))
+            # Fail fast on HTML/error pages and cap archive to avoid disk/memory exhaustion.
+            if "html" in ctype.lower():
+                raise RuntimeError("Rockstar archive URL returned HTML, not ZIP")
+            total = 0
+            with archive.open("wb") as out:
+                while True:
+                    block = response.read(1024 * 512)
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > 1_500_000_000:
+                        raise RuntimeError("Rockstar archive exceeds 1.5 GB safety limit")
+                    out.write(block)
+        logging.info("Rockstar ZIP downloaded bytes=%s", total)
         with zipfile.ZipFile(archive) as zf:
-            names = zf.namelist()
-            # Only extract actual official gameplay/trailer-style video assets.
-            # Character introductions and cover-art animations are deliberately excluded.
-            for name in names:
-                base = Path(name).name.lower()
-                if not base.endswith(".mp4") or not any(k in base for k in GAMEPLAY_KEYWORDS):
+            infos = [i for i in zf.infolist() if not i.is_dir()
+                     and Path(i.filename).suffix.lower() in valid_ext]
+            logging.info("Rockstar ZIP contains %s video entries: %s",
+                         len(infos), [Path(i.filename).name for i in infos[:25]])
+            # Trailer 1/2 and other full trailer assets; avoid character promo clips.
+            eligible = [i for i in infos
+                        if any(k in Path(i.filename).name.lower()
+                               for k in ("trailer", "gameplay", "extended"))
+                        and 5_000_000 <= i.file_size <= 650_000_000]
+            logging.info("Rockstar official trailer candidates=%s: %s",
+                         len(eligible), [Path(i.filename).name for i in eligible])
+            for info in eligible[:4]:
+                target = ROCKSTAR_CACHE / Path(info.filename).name
+                if target.exists() and target.stat().st_size == info.file_size:
                     continue
-                info = zf.getinfo(name)
-                # Avoid giant extended presentations on a 512-MB Render instance.
-                if info.file_size > 350 * 1024 * 1024:
-                    logging.info("Skipping oversized official video asset: %s (%s bytes)", base, info.file_size)
-                    continue
-                target = ROCKSTAR_CACHE / Path(name).name
-                with zf.open(name) as src, target.open('wb') as dst:
+                with zf.open(info) as src, target.open("wb") as dst:
                     while True:
-                        block = src.read(1024 * 1024)
-                        if not block: break
+                        block = src.read(1024 * 512)
+                        if not block:
+                            break
                         dst.write(block)
+                logging.info("Saved official trailer clip=%s bytes=%s",
+                             target.name, target.stat().st_size)
         archive.unlink(missing_ok=True)
-    except Exception:
-        logging.exception('Official Rockstar short-clip download failed')
+    except Exception as exc:
+        logging.exception("Official Rockstar ZIP cache error (%s): %s",
+                         type(exc).__name__, str(exc)[:400])
         archive.unlink(missing_ok=True)
-    gameplay = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
-                if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
-    logging.info("Official gameplay/trailer cache ready: %s eligible clips", len(gameplay))
-    return gameplay
+
+    result = [p for p in ROCKSTAR_CACHE.iterdir()
+              if p.is_file() and p.suffix.lower() == ".mp4"
+              and any(k in p.name.lower() for k in ("trailer", "gameplay", "extended"))]
+    logging.info("Official GTA VI trailer cache completed: %s clips", len(result))
+    return result
 
 def download_source_clip(urls, workdir):
     """Use cached official clips first; otherwise try configured source URLs."""
