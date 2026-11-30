@@ -257,7 +257,7 @@ async def _make_job(message: Message):
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td) if VIDEO_URLS else (None, None)
             if VIDEO_URLS and clip is None:
-                await status.edit_text("Videokällan kunde inte hämtas. Försöker skapa klippet med befintligt material.")
+                logging.info("No configured video source was downloadable; rendering with the configured local clip if present, otherwise the built-in animated background.")
             await asyncio.to_thread(render_video, script, output, clip)
             sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
             video_credit = ("\n\nVideokälla:\n" + clip_url) if clip_url else "\n\nVideokälla: lokal fil eller animerad bakgrund."
