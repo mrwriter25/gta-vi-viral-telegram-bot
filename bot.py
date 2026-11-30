@@ -217,7 +217,7 @@ def render_video(script, outpath, clip_path=None):
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script.replace("\n", " ")) if s.strip()][:7]
     if not sentences:
         sentences = [script[:200]]
-    duration = max(16, min(24, len(sentences) * 3.2))
+    duration = max(10, min(14, len(sentences) * 2.0))
     with tempfile.TemporaryDirectory() as td:
         srt = Path(td) / "captions.srt"
         def stamp(t):
@@ -236,9 +236,9 @@ def render_video(script, outpath, clip_path=None):
         selected_clip = Path(clip_path) if clip_path else CLIP
         if selected_clip.is_file():
             inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-            video_filter = f"fps=18,scale=540:960:force_original_aspect_ratio=increase:flags=bilinear,crop=540:960,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=18,Outline=2,Shadow=1,Alignment=2,MarginV=140'"
+            video_filter = f"fps=10,scale=360:640:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=360:640,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
         else:
-            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=540x960:r=18:d={duration}"]
+            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=360x640:r=10:d={duration}"]
             video_filter = (
                 "drawbox=x='mod(t*95,w)':y=0:w=240:h=1920:color=0x6655ff@0.18:t=fill,"
                 "drawbox=x='mod(t*55+300,w)':y='ih*0.18':w=90:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
@@ -254,11 +254,29 @@ def render_video(script, outpath, clip_path=None):
         else:
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(outpath)]
-        logging.info("FFmpeg started: 540x960, 18fps, single-thread low-memory encode")
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=125)
+        logging.info("FFmpeg started: 360x640, 10fps, short low-memory encode")
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=55)
+        except subprocess.TimeoutExpired:
+            logging.warning("Source-footage encode exceeded 55s; switching to fast generated background fallback")
+            fallback_filter = (
+                "drawbox=x='mod(t*35,w)':y=0:w=90:h=960:color=0x6655ff@0.18:t=fill,"
+                "drawbox=x='mod(t*22+120,w)':y='ih*0.18':w=45:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
+                f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
+            )
+            fallback_cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-filter_threads", "1", "-threads", "1",
+                "-f", "lavfi", "-i", f"color=c=0x101827:s=360x640:r=10:d={duration}",
+                "-t", str(duration), "-vf", fallback_filter,
+                "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+                "-crf", "32", "-maxrate", "550k", "-bufsize", "1100k",
+                "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(outpath)
+            ]
+            proc = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=35)
         if proc.returncode:
             logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
-            raise RuntimeError("FFmpeg misslyckades att skapa MP4. Se Render-loggen.")
+            raise RuntimeError("FFmpeg misslyckades även med reservrenderingen. Se Render-loggen.")
 
 @router.message(Command("start"))
 async def start(message: Message):
@@ -322,7 +340,7 @@ async def _make_job(message: Message):
             await status.edit_text("⚡ Klippet är valt. Renderar MP4 med undertexter…")
             await asyncio.wait_for(
                 asyncio.to_thread(render_video, script, output, clip),
-                timeout=140,
+                timeout=110,
             )
             if not output.is_file() or output.stat().st_size < 100_000:
                 raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
