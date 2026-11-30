@@ -241,9 +241,9 @@ def get_rockstar_clip_cache():
                 except Exception:
                     for line in obj.splitlines():
                         if "rockstar games" in line.lower():
-                            shot_ids.extend(re.findall(r"\\(([a-z]\\d{2,3}-\\d{2,4})\\)", line, re.I))
+                            shot_ids.extend(re.findall(r"\(([a-z]\d{2,3}-\d{2,4})\)", line, re.I))
                     shot_ids.extend(re.findall(
-                        r"\\b(?:t\\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\\b",
+                        r"\b(?:t\d|trailer|launch|ext)[-_][A-Za-z0-9_-]{2,30}\b",
                         obj, re.I))
         find_ids(search)
         shot_ids = list(dict.fromkeys(shot_ids))
