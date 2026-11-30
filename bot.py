@@ -24,6 +24,7 @@ OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
 ROCKSTAR_CLIPS_ZIP = "https://media-rockstargames-com.akamaized.net/VI/downloads/videos/GTAVI_Videos.zip"
+GAMEPLAY_KEYWORDS = ("gameplay", "trailer", "extended", "launch", "out now", "game play")
 ROCKSTAR_CACHE = Path("assets/rockstar_clips")
 VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
@@ -138,9 +139,15 @@ def allowed_video_url(url):
 def get_rockstar_clip_cache():
     """Fetch Rockstar's public archive and cache all short character/cover clips."""
     ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
-    cached = list(ROCKSTAR_CACHE.glob('*.mp4'))
+    # Ignore the old character-promo cache: it is not gameplay footage.
+    cached = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
+              if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
     if cached:
         return cached
+    # Delete stale promo-only assets so the bot cannot randomly select them.
+    for stale in ROCKSTAR_CACHE.glob("*.mp4"):
+        if stale not in cached:
+            stale.unlink(missing_ok=True)
     archive = ROCKSTAR_CACHE / 'official_clips.zip'
     try:
         import urllib.request
@@ -152,12 +159,17 @@ def get_rockstar_clip_cache():
                 out.write(block)
         with zipfile.ZipFile(archive) as zf:
             names = zf.namelist()
-            keys = ('cover', 'jason', 'lucia', 'cal', 'boobie', 'dre', 'dimez', 'raul', 'brian')
+            # Only extract actual official gameplay/trailer-style video assets.
+            # Character introductions and cover-art animations are deliberately excluded.
             for name in names:
                 base = Path(name).name.lower()
-                if not base.endswith('.mp4') or not any(k in base for k in keys): continue
+                if not base.endswith(".mp4") or not any(k in base for k in GAMEPLAY_KEYWORDS):
+                    continue
                 info = zf.getinfo(name)
-                if info.file_size > 120 * 1024 * 1024: continue
+                # Avoid giant extended presentations on a 512-MB Render instance.
+                if info.file_size > 350 * 1024 * 1024:
+                    logging.info("Skipping oversized official video asset: %s (%s bytes)", base, info.file_size)
+                    continue
                 target = ROCKSTAR_CACHE / Path(name).name
                 with zf.open(name) as src, target.open('wb') as dst:
                     while True:
@@ -168,13 +180,17 @@ def get_rockstar_clip_cache():
     except Exception:
         logging.exception('Official Rockstar short-clip download failed')
         archive.unlink(missing_ok=True)
-    return list(ROCKSTAR_CACHE.glob('*.mp4'))
+    gameplay = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
+                if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
+    logging.info("Official gameplay/trailer cache ready: %s eligible clips", len(gameplay))
+    return gameplay
 
 def download_source_clip(urls, workdir):
     """Use cached official clips first; otherwise try configured source URLs."""
     # Never download/extract a large media archive inside a user's /make request.
     # A background startup task fills this cache; generation uses only ready files.
-    official = list(ROCKSTAR_CACHE.glob("*.mp4"))
+    official = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
+                if any(k in p.name.lower() for k in GAMEPLAY_KEYWORDS)]
     if official:
         picked = random.choice(official)
         logging.info("Using cached official Rockstar clip: %s", picked.name)
@@ -187,13 +203,13 @@ def download_source_clip(urls, workdir):
         command = [
             "python", "-m", "yt_dlp", "--playlist-end", "1", "--no-warnings",
             "--socket-timeout", "8", "--retries", "0", "--fragment-retries", "0",
-            "--max-filesize", "150M", "--format", "bv*[height<=1080]+ba/b[height<=1080]",
-            "--download-sections", "*0-60", "--force-keyframes-at-cuts",
+            "--max-filesize", "350M", "--format", "bv*[height<=720][ext=mp4]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]",
+            "--download-sections", "*00:00:10-00:00:35", "--force-keyframes-at-cuts",
             "--merge-output-format", "mp4", "--remux-video", "mp4",
             "-o", template, url,
         ]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=12)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=55)
             candidates = [p for p in Path(workdir).glob("source.*")
                           if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
             if result.returncode == 0 and candidates:
@@ -211,6 +227,7 @@ def download_source_clip(urls, workdir):
             logging.warning("Video download timed out for host=%s", urlparse(url).netloc)
         except Exception:
             logging.exception("Video downloader error")
+    logging.error("No verified gameplay clip could be downloaded from configured sources")
     return None, None
 
 def render_video(script, outpath, clip_path=None):
@@ -231,19 +248,15 @@ def render_video(script, outpath, clip_path=None):
                 sentence = sentence.replace("--", "—")
                 file.write(f"{i+1}\n{stamp(start)} --> {stamp(end)}\n{sentence}\n\n")
         subtitle_path = str(srt).replace("\\", "/").replace(":", "\\:")
-        # If the user has supplied rights-cleared footage, use it; otherwise generate
-        # a self-contained animated graphic background, so no asset upload is required.
+        # Never produce a fake graphic video: this pipeline requires real GTA footage.
         selected_clip = Path(clip_path) if clip_path else CLIP
+        if not selected_clip.is_file():
+            raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt. Kontrollera officiell klippcache eller GTA_VIDEO_URLS.")
         if selected_clip.is_file():
             inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
             video_filter = f"fps=10,scale=360:640:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=360:640,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
         else:
-            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=360x640:r=10:d={duration}"]
-            video_filter = (
-                "drawbox=x='mod(t*35,w)':y=0:w=90:h=960:color=0x6655ff@0.18:t=fill,"
-                "drawbox=x='mod(t*22+120,w)':y='ih*0.18':w=45:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
-                f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
-            )
+            raise RuntimeError("Vägrar rendera en bakgrundsbild utan gameplay. Ingen riktig GTA VI-video hittades.")
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1", *inputs]
         music_exists = MUSIC.is_file()
         if music_exists:
@@ -330,11 +343,11 @@ async def _make_job(message: Message):
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.wait_for(
-                asyncio.to_thread(download_source_clip, VIDEO_URLS[:1], td),
+                asyncio.to_thread(download_source_clip, VIDEO_URLS, td),
                 timeout=15,
             )
-            if VIDEO_URLS and clip is None:
-                logging.info("/make source download unavailable; use local/animated fallback")
+            if clip is None:
+                raise RuntimeError("Kunde inte hämta ett riktigt GTA VI-gameplayklipp från den officiella videocachen eller GTA_VIDEO_URLS. Ingen textbakgrund skickas.")
 
             phase = "render"
             await status.edit_text("⚡ Klippet är valt. Renderar MP4 med undertexter…")
@@ -349,7 +362,7 @@ async def _make_job(message: Message):
             phase = "upload"
             await status.edit_text("📤 Videon är klar. Skickar den till Telegram…")
             sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
-            video_credit = ("\n\nVideokälla:\n" + clip_url) if clip_url else "\n\nVideokälla: lokal fil eller animerad bakgrund."
+            video_credit = ("\n\nGameplay-videokälla:\n" + clip_url) if clip_url else "\n\nGameplay-videokälla: Rockstar Games officiella mediaarkiv."
             caption = ("GTA VI Fact Short • Granska innan publicering.\n\nNyhetskällor:\n" + sources + video_credit)
             await asyncio.wait_for(
                 message.answer_video(FSInputFile(output), caption=caption[:1024]),
