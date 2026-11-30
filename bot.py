@@ -249,7 +249,6 @@ async def _make_job(message: Message):
         return
     try:
         script = await make_script(articles)
-        await message.answer("📝 Manus:\n\n" + script[:3000])
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td) if VIDEO_URLS else (None, None)
