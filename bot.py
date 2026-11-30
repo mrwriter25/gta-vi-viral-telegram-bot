@@ -156,8 +156,12 @@ def download_source_clip(urls, workdir):
                 if candidates[0].stat().st_size > 100_000:
                     logging.info("Downloaded video source host=%s", urlparse(url).netloc)
                     return candidates[0], url
+            diagnostic = (result.stderr or "") + "\n" + (result.stdout or "")
+            if "Sign in to confirm" in diagnostic or "not a bot" in diagnostic.lower():
+                logging.warning("YouTube blocked automated download (login/cookie verification); stopping source attempts and using fallback video.")
+                break
             logging.warning("Video download failed for host=%s: %s",
-                           urlparse(url).netloc, (result.stderr or "")[-1000:])
+                           urlparse(url).netloc, diagnostic[-600:])
         except subprocess.TimeoutExpired:
             logging.warning("Video download timed out for host=%s", urlparse(url).netloc)
         except Exception:
