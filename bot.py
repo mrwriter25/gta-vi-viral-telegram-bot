@@ -68,29 +68,28 @@ def parse_feed(body, source_url):
     return [x for x in parsed if gta_pattern.search(x["title"] + " " + x["description"])][:6]
 
 async def fetch_sources():
-    urls = list(dict.fromkeys(SOURCE_URLS + FALLBACK_FEEDS))
-    results, errors = [], []
-    timeout = aiohttp.ClientTimeout(total=18, connect=8)
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-FactShortBot/1.0)", "Accept": "application/rss+xml, application/atom+xml, application/xml, text/html, */*"}
+    # Fetch feeds concurrently with short per-feed timeouts; a slow RSS host
+    # should not hold the whole video job hostage.
+    urls = list(dict.fromkeys(SOURCE_URLS + FALLBACK_FEEDS))[:8]
+    timeout = aiohttp.ClientTimeout(total=9, connect=4)
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-FactShortBot/1.0)", "Accept": "application/rss+xml, application/atom+xml, application/xml, */*"}
     async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        for url in urls[:8]:
+        async def fetch_one(url):
+            p = urlparse(url)
+            if p.scheme not in ("http", "https") or not p.netloc:
+                return [], ["Ogiltig URL"]
             try:
-                p = urlparse(url)
-                if p.scheme not in ("http", "https") or not p.netloc:
-                    errors.append("Ogiltig URL")
-                    continue
                 async with session.get(url, allow_redirects=True) as response:
                     if response.status != 200:
-                        errors.append(f"{p.netloc}: HTTP {response.status}")
-                        continue
+                        return [], [f"{p.netloc}: HTTP {response.status}"]
                     body = await response.text(errors="replace")
-                    articles = parse_feed(body, str(response.url))
-                    results.extend(articles)
-                    if not articles:
-                        logging.info("No matching RSS articles from %s", p.netloc)
+                    return parse_feed(body, str(response.url)), []
             except Exception as exc:
-                errors.append(f"{p.netloc}: {type(exc).__name__}")
-                logging.warning("Source fetch failed for %s (%s)", p.netloc, type(exc).__name__)
+                logging.info("RSS source skipped (%s): %s", p.netloc, type(exc).__name__)
+                return [], [f"{p.netloc}: {type(exc).__name__}"]
+        batches = await asyncio.gather(*(fetch_one(url) for url in urls))
+    results = [article for batch, _ in batches for article in batch]
+    errors = [error for _, batch_errors in batches for error in batch_errors]
     unique, seen = [], set()
     for article in results:
         key = article["url"] or article["title"]
@@ -185,14 +184,14 @@ def download_source_clip(urls, workdir):
         template = str(Path(workdir) / "source.%(ext)s")
         command = [
             "python", "-m", "yt_dlp", "--playlist-end", "1", "--no-warnings",
-            "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
+            "--socket-timeout", "8", "--retries", "0", "--fragment-retries", "0",
             "--max-filesize", "150M", "--format", "bv*[height<=1080]+ba/b[height<=1080]",
             "--download-sections", "*0-60", "--force-keyframes-at-cuts",
             "--merge-output-format", "mp4", "--remux-video", "mp4",
             "-o", template, url,
         ]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=160)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=35)
             candidates = [p for p in Path(workdir).glob("source.*")
                           if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
             if result.returncode == 0 and candidates:
@@ -216,7 +215,7 @@ def render_video(script, outpath, clip_path=None):
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script.replace("\n", " ")) if s.strip()][:7]
     if not sentences:
         sentences = [script[:200]]
-    duration = max(20, min(35, len(sentences) * 4.5))
+    duration = max(16, min(24, len(sentences) * 3.2))
     with tempfile.TemporaryDirectory() as td:
         srt = Path(td) / "captions.srt"
         def stamp(t):
@@ -235,9 +234,9 @@ def render_video(script, outpath, clip_path=None):
         selected_clip = Path(clip_path) if clip_path else CLIP
         if selected_clip.is_file():
             inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-            video_filter = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
+            video_filter = f"scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=22,Outline=3,Shadow=1,Alignment=2,MarginV=190'"
         else:
-            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=1080x1920:r=30:d={duration}"]
+            inputs = ["-f", "lavfi", "-i", f"color=c=0x101827:s=720x1280:r=25:d={duration}"]
             video_filter = (
                 "drawbox=x='mod(t*95,w)':y=0:w=240:h=1920:color=0x6655ff@0.18:t=fill,"
                 "drawbox=x='mod(t*55+300,w)':y='ih*0.18':w=90:h='ih*0.64':color=0x22aaff@0.12:t=fill,"
@@ -247,7 +246,7 @@ def render_video(script, outpath, clip_path=None):
         music_exists = MUSIC.is_file()
         if music_exists:
             cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
-        cmd += ["-t", str(duration), "-vf", video_filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"]
+        cmd += ["-t", str(duration), "-vf", video_filter, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-pix_fmt", "yuv420p"]
         if music_exists:
             cmd += ["-map", "0:v:0", "-map", "1:a:0", "-af", "volume=0.15", "-c:a", "aac"]
         else:
@@ -299,7 +298,7 @@ async def _make_job(message: Message):
         script = await make_script(articles)
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
-            clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS, td)
+            clip, clip_url = await asyncio.to_thread(download_source_clip, VIDEO_URLS[:1], td)
             if VIDEO_URLS and clip is None:
                 logging.info("No configured video source was downloadable; rendering with the configured local clip if present, otherwise the built-in animated background.")
             await asyncio.to_thread(render_video, script, output, clip)
