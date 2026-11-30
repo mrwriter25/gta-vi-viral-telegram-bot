@@ -320,9 +320,11 @@ async def main():
     if not TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN saknas i Render Environment")
     from aiohttp import web
+
     bot = Bot(TOKEN)
     dispatcher = Dispatcher()
     dispatcher.include_router(router)
+
     app = web.Application()
     app.router.add_get("/", health)
     app.router.add_get("/health", health)
@@ -331,8 +333,28 @@ async def main():
     site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
     await site.start()
     logging.info("Render health endpoint listening on %s", os.getenv("PORT", "10000"))
+
+    # Keep the Telegram polling supervisor alive if polling unexpectedly exits.
+    # Render may briefly overlap old/new instances during deploys, so conflicts
+    # are logged and retried with backoff instead of crashing the container.
+    retry_delay = 5
     try:
-        await dispatcher.start_polling(bot)
+        await bot.delete_webhook(drop_pending_updates=False)
+        while True:
+            try:
+                logging.info("Starting Telegram polling supervisor")
+                await dispatcher.start_polling(
+                    bot,
+                    polling_timeout=30,
+                    close_bot_session=False,
+                )
+                logging.warning("Telegram polling stopped unexpectedly; retrying in %s seconds", retry_delay)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception("Telegram polling crashed; retrying in %s seconds", retry_delay)
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2, 60)
     finally:
         await runner.cleanup()
         await bot.session.close()
