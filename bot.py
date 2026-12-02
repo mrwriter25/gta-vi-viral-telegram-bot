@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import zipfile
 import random
+import urllib.error
 from pathlib import Path
 from urllib.parse import urlparse
 from xml.etree import ElementTree
@@ -298,26 +299,57 @@ def get_rockstar_clip_cache():
                     continue
                 filename = "gtatown_" + re.sub(r"[^A-Za-z0-9_-]", "_", shot_id) + ".mp4"
                 target = ROCKSTAR_CACHE / filename
-                request = urllib.request.Request(clip_url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(request, timeout=30) as response, target.open("wb") as out:
-                    total = 0
-                    while True:
-                        block = response.read(512 * 1024)
-                        if not block:
-                            break
-                        total += len(block)
-                        if total > 80_000_000:
-                            raise RuntimeError("GTA Town clip exceeds 80 MB limit")
-                        out.write(block)
-                if target.stat().st_size > 100_000:
+                request = urllib.request.Request(
+                    clip_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (compatible; GtaViNewsBot/1.0)",
+                        "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.5",
+                        "Referer": "https://gtatown.com/creators/footage",
+                    },
+                )
+                # CDN rate limits are normal for a public community footage API.
+                # Respect Retry-After, retry briefly, then stop this warm-up rather
+                # than hammering the host or leaving a corrupt partial MP4.
+                for attempt in range(3):
+                    try:
+                        with urllib.request.urlopen(request, timeout=30) as response, target.open("wb") as out:
+                            total = 0
+                            while True:
+                                block = response.read(512 * 1024)
+                                if not block:
+                                    break
+                                total += len(block)
+                                if total > 80_000_000:
+                                    raise RuntimeError("GTA Town clip exceeds 80 MB limit")
+                                out.write(block)
+                        break
+                    except urllib.error.HTTPError as http_error:
+                        target.unlink(missing_ok=True)
+                        if http_error.code != 429:
+                            raise
+                        retry_after = http_error.headers.get("Retry-After", "")
+                        try:
+                            wait_seconds = min(8, max(1, int(retry_after)))
+                        except (TypeError, ValueError):
+                            wait_seconds = min(6, 2 ** attempt)
+                        logging.warning("GTA Town CDN rate-limited this bot (429); retry %s/3 after %ss",
+                                        attempt + 1, wait_seconds)
+                        if attempt == 2:
+                            logging.warning("Stopping footage cache warm-up after repeated HTTP 429")
+                            return cached
+                        import time
+                        time.sleep(wait_seconds)
+                if target.is_file() and target.stat().st_size > 100_000:
                     logging.info("Cached GTA Town shot=%s bytes=%s", shot_id, target.stat().st_size)
                     cached.append(target)
-                    if len(cached) >= 3:
+                    if len(cached) >= 2:
                         break
                 else:
                     target.unlink(missing_ok=True)
-            except Exception:
-                logging.exception("Could not cache GTA Town shot %s", shot_id)
+            except Exception as cache_error:
+                target.unlink(missing_ok=True)
+                logging.warning("Could not cache GTA Town shot %s (%s): %s",
+                                shot_id, type(cache_error).__name__, str(cache_error)[:220])
         if not cached:
             logging.warning("No downloadable MP4s returned by GTA Town footage API")
     except Exception as exc:
@@ -420,6 +452,30 @@ def render_video(script, outpath, clip_path=None):
 async def start(message: Message):
     await message.answer("🎮 GTA VI Shorts Studio\n\n/make — skapa ett faktabaserat short\n/sources — visa källstatus\n\nMP4 skickas till dig för granskning. Publicering sker manuellt.")
 
+@router.message(Command("id"))
+async def show_id(message: Message):
+    await message.answer(
+        f"Telegram chat/user ID: {message.from_user.id if message.from_user else message.chat.id}\\n"
+        "För att låsa boten till dig: lägg ID:t i Render Environment som "
+        "TELEGRAM_ADMIN_IDS. Flera ID separeras med kommatecken."
+    )
+
+@router.message(Command("status"))
+async def status(message: Message):
+    ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
+    clips = [p for p in ROCKSTAR_CACHE.glob("*.mp4") if p.is_file() and p.stat().st_size > 100_000]
+    cache_mb = sum(p.stat().st_size for p in clips) / (1024 * 1024)
+    video_sources = len([u for u in VIDEO_URLS if allowed_video_url(u)])
+    await message.answer(
+        "🛠 GTA VI Bot status\\n"
+        f"Videoklipp i cache: {len(clips)} ({cache_mb:.1f} MB)\\n"
+        f"Manus/nyhetskällor konfigurerade: {len(SOURCE_URLS)}\\n"
+        f"Externa videolänkar: {video_sources}\\n"
+        f"Videojobb pågår: {'ja' if MAKE_LOCK.locked() else 'nej'}\\n"
+        f"Admin-ID låsta: {'ja' if ADMIN_IDS else 'nej — konfigurera TELEGRAM_ADMIN_IDS'}\\n"
+        "Publicering: manuell granskning, ingen automatisk publicering."
+    )
+
 @router.message(Command("sources"))
 async def sources(message: Message):
     configured = SOURCE_URLS or ["(GTA_SOURCE_URLS saknas; reservflöden används)"]
@@ -440,6 +496,9 @@ async def clips(message: Message):
 
 @router.message(Command("make"))
 async def make(message: Message):
+    if ADMIN_IDS and (not message.from_user or message.from_user.id not in ADMIN_IDS):
+        await message.answer("Den här boten är privat. Kontakta botens ägare.")
+        return
     if MAKE_LOCK.locked():
         await message.answer("En video håller redan på att skapas. Vänta tills den är klar och försök igen.")
         return
