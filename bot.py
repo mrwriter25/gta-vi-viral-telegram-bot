@@ -92,7 +92,7 @@ async def fetch_youtube_sources():
                     logging.warning("YouTube Data API request failed: HTTP %s: %s", response.status, error[:250])
                     return [], [f"YouTube API: {error[:180]}"]
         articles = []
-        gta_pattern = re.compile(r"gta\\s*(?:6|vi)|grand theft auto\\s*(?:6|vi)", re.I)
+        gta_pattern = re.compile(r"gta\s*(?:6|vi)|grand theft auto\s*(?:6|vi)", re.I)
         for item in payload.get("items", []):
             snippet = item.get("snippet", {})
             video_id = item.get("id", {}).get("videoId")
