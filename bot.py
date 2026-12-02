@@ -22,6 +22,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY", "").strip()
 SOURCE_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_SOURCE_URLS", "")) if x.strip()]
 CLIP = Path(os.getenv("VIDEO_CLIP_PATH", "assets/clip.mp4"))
 ROCKSTAR_CLIPS_ZIP = "https://media.rockstargames.com/VI/downloads/videos/GTAVI_Videos.zip"
@@ -71,9 +72,50 @@ def parse_feed(body, source_url):
     gta_pattern = re.compile(r"gta\s*(?:6|vi)|grand theft auto\s*(?:6|vi)", re.I)
     return [x for x in parsed if gta_pattern.search(x["title"] + " " + x["description"])][:6]
 
+async def fetch_youtube_sources():
+    """Fetch recent public GTA VI video metadata using YouTube Data API v3."""
+    if not YOUTUBE_API_KEY:
+        return [], ["YOUTUBE_API_KEY saknas"]
+    endpoint = "https://www.googleapis.com/youtube/v3/search"
+    params = {
+        "part": "snippet", "q": "GTA VI", "type": "video",
+        "order": "date", "maxResults": 5, "regionCode": "SE",
+        "relevanceLanguage": "en", "key": YOUTUBE_API_KEY,
+    }
+    timeout = aiohttp.ClientTimeout(total=9, connect=4)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(endpoint, params=params) as response:
+                payload = await response.json(content_type=None)
+                if response.status != 200:
+                    error = payload.get("error", {}).get("message", f"HTTP {response.status}")
+                    logging.warning("YouTube Data API request failed: HTTP %s: %s", response.status, error[:250])
+                    return [], [f"YouTube API: {error[:180]}"]
+        articles = []
+        gta_pattern = re.compile(r"gta\\s*(?:6|vi)|grand theft auto\\s*(?:6|vi)", re.I)
+        for item in payload.get("items", []):
+            snippet = item.get("snippet", {})
+            video_id = item.get("id", {}).get("videoId")
+            title = clean_text(snippet.get("title", ""))
+            description = clean_text(snippet.get("description", ""))
+            if not video_id or not gta_pattern.search(title + " " + description):
+                continue
+            channel = clean_text(snippet.get("channelTitle", "YouTube"))
+            published = snippet.get("publishedAt", "")
+            articles.append({
+                "title": title,
+                "description": (f"Video från kanalen {channel}. Publicerad: {published}. " + description)[:1800],
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "feed": f"YouTube: {channel}",
+            })
+        return articles, []
+    except Exception as exc:
+        logging.warning("YouTube Data API error (%s)", type(exc).__name__)
+        return [], [f"YouTube API: {type(exc).__name__}"]
+
 async def fetch_sources():
-    # Fetch feeds concurrently with short per-feed timeouts; a slow RSS host
-    # should not hold the whole video job hostage.
+    # Fetch RSS and YouTube metadata concurrently. YouTube search returns
+    # public titles/descriptions and links; it does not download video files.
     urls = list(dict.fromkeys(SOURCE_URLS + FALLBACK_FEEDS))[:8]
     timeout = aiohttp.ClientTimeout(total=9, connect=4)
     headers = {"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-FactShortBot/1.0)", "Accept": "application/rss+xml, application/atom+xml, application/xml, */*"}
@@ -92,8 +134,9 @@ async def fetch_sources():
                 logging.info("RSS source skipped (%s): %s", p.netloc, type(exc).__name__)
                 return [], [f"{p.netloc}: {type(exc).__name__}"]
         batches = await asyncio.gather(*(fetch_one(url) for url in urls))
-    results = [article for batch, _ in batches for article in batch]
-    errors = [error for _, batch_errors in batches for error in batch_errors]
+    yt_articles, yt_errors = await fetch_youtube_sources()
+    results = [article for batch, _ in batches for article in batch] + yt_articles
+    errors = [error for _, batch_errors in batches for error in batch_errors] + yt_errors
     unique, seen = [], set()
     for article in results:
         key = article["url"] or article["title"]
@@ -547,6 +590,7 @@ async def status(message: Message):
         "🛠 GTA VI Bot status\n"
         f"Videoklipp i cache: {len(clips)} ({cache_mb:.1f} MB)\n"
         f"Manus/nyhetskällor konfigurerade: {len(SOURCE_URLS)}\n"
+        f"YouTube Data API: {'aktiv' if YOUTUBE_API_KEY else 'saknar nyckel'}\n"
         f"Externa videolänkar: {video_sources}\n"
         f"Videojobb pågår: {'ja' if MAKE_LOCK.locked() else 'nej'}\n"
         f"Admin-ID låsta: {'ja' if ADMIN_IDS else 'nej — konfigurera TELEGRAM_ADMIN_IDS'}\n"
