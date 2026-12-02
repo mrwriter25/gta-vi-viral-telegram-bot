@@ -162,7 +162,7 @@ async def make_script(articles):
                 input=[
                     {"role": "system", "content": (
                         "Du är huvudmanusförfattare för en professionell svensk TikTok-kanal om Grand Theft Auto VI. "
-                        "Skriv ENDAST berättarrösten, på naturlig och energisk svenska, cirka 45–60 ord (20–25 sekunder). "
+                        "Skriv ENDAST berättarrösten, på naturlig och energisk svenska, cirka 30–38 ord (12–16 sekunder). "
                         "Struktur: 1) omedelbar hook som skapar nyfikenhet, 2) en tydlig huvudpoäng, "
                         "3) konkret detalj om spelet, Jason, Lucia, Vice City eller Leonida, "
                         "4) avsluta med en kort fråga som lockar kommentarer. "
@@ -569,21 +569,18 @@ def media_duration(path):
              "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
             capture_output=True, text=True, timeout=8
         )
-        return max(8.0, min(35.0, float(probe.stdout.strip()))) if probe.returncode == 0 else 22.0
+        return max(8.0, min(16.0, float(probe.stdout.strip()))) if probe.returncode == 0 else 15.0
     except Exception:
         return 22.0
 
 def render_video(script, outpath, clip_path=None, voice_path=None):
-    duration = media_duration(voice_path) if voice_path and Path(voice_path).is_file() else 22.0
+    duration = media_duration(voice_path) if voice_path and Path(voice_path).is_file() else 15.0
     selected_clip = Path(clip_path) if clip_path else CLIP
     if not selected_clip.is_file():
         raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt.")
-    # Use up to three different locally cached shots rather than looping one shot for the whole video.
-    candidates = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
-                  if p.is_file() and p.stat().st_size > 100_000 and p.resolve() != selected_clip.resolve()]
-    random.shuffle(candidates)
-    montage = [selected_clip] + candidates[:2]
-    segment_duration = duration / len(montage)
+    # Keep one selected shot for a short, predictable render on Render Free.
+    montage = [selected_clip]
+    segment_duration = duration
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
            "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1"]
     for clip in montage:
@@ -634,13 +631,13 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
             "-threads", "1", "-preset", "ultrafast", "-crf", "22",
             "-maxrate", "6000k", "-bufsize", "12000k", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", str(outpath)]
-    logging.info("FFmpeg TikTok edit: 720x1280 30fps, %s clips, voice=%s, music=%s",
+    logging.info("FFmpeg TikTok edit: 720x1280 24fps fast scale, %s clips, voice=%s, music=%s",
                  len(montage), voice_exists, music_exists)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=105)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=85)
     except subprocess.TimeoutExpired:
-        logging.exception("TikTok video encode exceeded 105 seconds")
-        raise RuntimeError("Videorenderingen tog för lång tid på Render. Prova igen.")
+        logging.exception("TikTok video encode exceeded 85 seconds")
+        raise RuntimeError("Videorenderingen tog för lång tid på Render. Kortare 15-sekundersrendering används nu; försök igen.")
     if proc.returncode:
         logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
         raise RuntimeError("FFmpeg kunde inte skapa TikTok-videon. Se Render-loggen.")
@@ -740,10 +737,10 @@ async def _make_job(message: Message):
                 timeout=42,
             )
             phase = "render"
-            await status.edit_text("🎬 Klipper ihop TikTok-video i 9:16 med 30 FPS…")
+            await status.edit_text("🎬 Klipper ihop TikTok-video i 9:16 med 24 FPS…")
             await asyncio.wait_for(
                 asyncio.to_thread(render_video, script, output, clip, voice if voice_ok else None),
-                timeout=125,
+                timeout=100,
             )
             if not output.is_file() or output.stat().st_size < 100_000:
                 raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
