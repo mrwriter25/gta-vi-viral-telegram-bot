@@ -602,7 +602,7 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
         label = f"v{idx}"
         filters.append(
             f"[{idx}:v]trim=duration={segment_duration:.3f},setpts=PTS-STARTPTS,"
-            "fps=30,scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,"
+            "fps=24,scale=720:1280:force_original_aspect_ratio=increase:flags=fast_bilinear,"
             f"crop=720:1280,setsar=1[{label}]"
         )
         video_labels.append(f"[{label}]")
@@ -627,9 +627,9 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
     else:
         cmd += ["-an"]
-    cmd += ["-t", f"{duration:.3f}", "-r", "30", "-c:v", "libx264",
-            "-threads", "1", "-preset", "ultrafast", "-crf", "22",
-            "-maxrate", "6000k", "-bufsize", "12000k", "-pix_fmt", "yuv420p",
+    cmd += ["-t", f"{duration:.3f}", "-r", "24", "-c:v", "libx264",
+            "-threads", "2", "-preset", "ultrafast", "-crf", "24",
+            "-maxrate", "4000k", "-bufsize", "8000k", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", str(outpath)]
     logging.info("FFmpeg TikTok edit: 720x1280 24fps fast scale, %s clips, voice=%s, music=%s",
                  len(montage), voice_exists, music_exists)
