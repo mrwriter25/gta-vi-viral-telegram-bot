@@ -668,11 +668,9 @@ async def _make_job(message: Message):
 
             phase = "upload"
             await status.edit_text("📤 Videon är klar. Skickar den till Telegram…")
-            sources = "\n".join(f"• {a['title']}\n{a['url']}" for a in articles[:3])
-            video_credit = ("\n\nVideokälla: GTA Town footage library\nFootage: Rockstar Games. via gtatown.com\n" + clip_url) if clip_url else "\n\nVideokälla: GTA Town footage library\nFootage: Rockstar Games. via gtatown.com"
-            caption = ("GTA VI Fact Short • Granska innan publicering.\n\nNyhetskällor:\n" + sources + video_credit)
+            # Send only the video: no source list, description, or credit block in Telegram.
             await asyncio.wait_for(
-                message.answer_video(FSInputFile(output), caption=caption[:1024]),
+                message.answer_video(FSInputFile(output)),
                 timeout=90,
             )
         await status.delete()
