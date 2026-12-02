@@ -8,6 +8,7 @@ import tempfile
 import zipfile
 import random
 import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 from xml.etree import ElementTree
@@ -33,6 +34,36 @@ DIRECT_VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_DIRE
 ADMIN_IDS = {int(x.strip()) for x in re.split(r"[,;\n]+", os.getenv("TELEGRAM_ADMIN_IDS", "")) if x.strip().isdigit()}
 # This path must point to a GTA VI track that the channel is licensed to use.
 MUSIC = Path(os.getenv("GTA_VI_MUSIC_PATH", os.getenv("MUSIC_PATH", "assets/music.mp3")))
+MIXKIT_MUSIC_URL = os.getenv("MIXKIT_MUSIC_URL", "https://assets.mixkit.co/music/706/706.mp3").strip()
+
+def ensure_background_music():
+    """Fetch a Mixkit-licensed background track on startup/render if no local track exists."""
+    if MUSIC.is_file() and MUSIC.stat().st_size > 100_000:
+        return True
+    try:
+        MUSIC.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = MUSIC.with_suffix(MUSIC.suffix + ".download")
+        request = urllib.request.Request(
+            MIXKIT_MUSIC_URL,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-Shorts-Bot/1.0)"}
+        )
+        with urllib.request.urlopen(request, timeout=25) as response, temp_path.open("wb") as target:
+            content_type = response.headers.get("Content-Type", "").lower()
+            data = response.read(15_000_000)
+            if len(data) < 100_000 or (b"<html" in data[:512].lower()):
+                raise RuntimeError(f"Unexpected audio response ({content_type}, {len(data)} bytes)")
+            target.write(data)
+        temp_path.replace(MUSIC)
+        logging.info("Downloaded licensed Mixkit background music to %s (%s bytes)", MUSIC, MUSIC.stat().st_size)
+        return True
+    except Exception:
+        logging.exception("Could not fetch Mixkit background music")
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+        except Exception:
+            pass
+        return False
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
     "https://www.pcgamer.com/feeds.xml",
@@ -585,11 +616,11 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
            "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1"]
     for clip in montage:
         cmd += ["-stream_loop", "-1", "-i", str(clip)]
-    music_exists = MUSIC.is_file()
+    music_exists = ensure_background_music()
     if not music_exists:
         raise RuntimeError(
-            f"GTA VI-musikfil saknas: {MUSIC}. Lägg in en ljudfil du har rätt att använda "
-            "och ange GTA_VI_MUSIC_PATH i Render."
+            "Kunde inte hämta bakgrundsmusiken från Mixkit. Kontrollera Render-nätverket "
+            "eller ange en egen ljudfil via GTA_VI_MUSIC_PATH."
         )
     cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
     voice_exists = bool(voice_path and Path(voice_path).is_file())
