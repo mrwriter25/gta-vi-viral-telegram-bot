@@ -528,27 +528,12 @@ def render_video(script, outpath, clip_path=None):
     # Keep shorts concise: fewer encoded frames means faster rendering on Render's free CPU.
     duration = max(8, min(10, len(sentences) * 1.6))
     with tempfile.TemporaryDirectory() as td:
-        srt = Path(td) / "captions.srt"
-        def stamp(t):
-            h, rem = divmod(t, 3600)
-            m, sec = divmod(rem, 60)
-            return f"{int(h):02}:{int(m):02}:{sec:06.3f}".replace(".", ",")
-        with srt.open("w", encoding="utf-8") as file:
-            for i, sentence in enumerate(sentences):
-                start = i * duration / len(sentences)
-                end = (i + 1) * duration / len(sentences)
-                sentence = sentence.replace("--", "—")
-                file.write(f"{i+1}\n{stamp(start)} --> {stamp(end)}\n{sentence}\n\n")
-        subtitle_path = str(srt).replace("\\", "/").replace(":", "\\:")
-        # Never produce a fake graphic video: this pipeline requires real GTA footage.
+        # Render clean gameplay only: no burned-in subtitles, source labels, or descriptions.
         selected_clip = Path(clip_path) if clip_path else CLIP
         if not selected_clip.is_file():
             raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt. Kontrollera officiell klippcache eller GTA_VIDEO_URLS.")
-        if selected_clip.is_file():
-            inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-            video_filter = f"fps=10,scale=360:640:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=360:640,subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=14,Outline=2,Shadow=0,Alignment=2,MarginV=80'"
-        else:
-            raise RuntimeError("Vägrar rendera en bakgrundsbild utan gameplay. Ingen riktig GTA VI-video hittades.")
+        inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
+        video_filter = "fps=10,scale=360:640:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=360:640"
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1", *inputs]
         music_exists = MUSIC.is_file()
         if music_exists:
