@@ -533,18 +533,19 @@ def render_video(script, outpath, clip_path=None):
         if not selected_clip.is_file():
             raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt. Kontrollera officiell klippcache eller GTA_VIDEO_URLS.")
         inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-        video_filter = "fps=10,scale=360:640:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=360:640"
+        # TikTok-ready vertical output: smooth 30 fps and 720p, with high-quality scaling.
+        video_filter = "fps=30,scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,crop=720:1280,setsar=1"
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1", *inputs]
         music_exists = MUSIC.is_file()
         if music_exists:
             cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
-        cmd += ["-t", str(duration), "-vf", video_filter, "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "28", "-maxrate", "1800k", "-bufsize", "3600k", "-pix_fmt", "yuv420p"]
+        cmd += ["-t", str(duration), "-vf", video_filter, "-r", "30", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "23", "-maxrate", "5000k", "-bufsize", "10000k", "-pix_fmt", "yuv420p"]
         if music_exists:
             cmd += ["-map", "0:v:0", "-map", "1:a:0", "-af", "volume=0.15", "-c:a", "aac"]
         else:
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(outpath)]
-        logging.info("FFmpeg started: 360x640, 10fps, max 10s fast low-memory encode")
+        logging.info("FFmpeg started: TikTok vertical 720x1280, 30fps, CRF 23, clean footage")
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         except subprocess.TimeoutExpired:
