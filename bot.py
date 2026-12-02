@@ -456,7 +456,7 @@ async def start(message: Message):
 @router.message(Command("id"))
 async def show_id(message: Message):
     await message.answer(
-        f"Telegram chat/user ID: {message.from_user.id if message.from_user else message.chat.id}\\n"
+        f"Telegram chat/user ID: {message.from_user.id if message.from_user else message.chat.id}\n"
         "För att låsa boten till dig: lägg ID:t i Render Environment som "
         "TELEGRAM_ADMIN_IDS. Flera ID separeras med kommatecken."
     )
@@ -468,12 +468,12 @@ async def status(message: Message):
     cache_mb = sum(p.stat().st_size for p in clips) / (1024 * 1024)
     video_sources = len([u for u in VIDEO_URLS if allowed_video_url(u)])
     await message.answer(
-        "🛠 GTA VI Bot status\\n"
-        f"Videoklipp i cache: {len(clips)} ({cache_mb:.1f} MB)\\n"
-        f"Manus/nyhetskällor konfigurerade: {len(SOURCE_URLS)}\\n"
-        f"Externa videolänkar: {video_sources}\\n"
-        f"Videojobb pågår: {'ja' if MAKE_LOCK.locked() else 'nej'}\\n"
-        f"Admin-ID låsta: {'ja' if ADMIN_IDS else 'nej — konfigurera TELEGRAM_ADMIN_IDS'}\\n"
+        "🛠 GTA VI Bot status\n"
+        f"Videoklipp i cache: {len(clips)} ({cache_mb:.1f} MB)\n"
+        f"Manus/nyhetskällor konfigurerade: {len(SOURCE_URLS)}\n"
+        f"Externa videolänkar: {video_sources}\n"
+        f"Videojobb pågår: {'ja' if MAKE_LOCK.locked() else 'nej'}\n"
+        f"Admin-ID låsta: {'ja' if ADMIN_IDS else 'nej — konfigurera TELEGRAM_ADMIN_IDS'}\n"
         "Publicering: manuell granskning, ingen automatisk publicering."
     )
 
