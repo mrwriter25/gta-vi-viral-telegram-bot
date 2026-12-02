@@ -31,7 +31,8 @@ ROCKSTAR_CACHE = Path("assets/rockstar_clips")
 VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
 DIRECT_VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_DIRECT_VIDEO_URLS", "")) if x.strip()]
 ADMIN_IDS = {int(x.strip()) for x in re.split(r"[,;\n]+", os.getenv("TELEGRAM_ADMIN_IDS", "")) if x.strip().isdigit()}
-MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
+# This path must point to a GTA VI track that the channel is licensed to use.
+MUSIC = Path(os.getenv("GTA_VI_MUSIC_PATH", os.getenv("MUSIC_PATH", "assets/music.mp3")))
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
     "https://www.pcgamer.com/feeds.xml",
@@ -588,8 +589,12 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
     for clip in montage:
         cmd += ["-stream_loop", "-1", "-i", str(clip)]
     music_exists = MUSIC.is_file()
-    if music_exists:
-        cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
+    if not music_exists:
+        raise RuntimeError(
+            f"GTA VI-musikfil saknas: {MUSIC}. Lägg in en ljudfil du har rätt att använda "
+            "och ange GTA_VI_MUSIC_PATH i Render."
+        )
+    cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
     voice_exists = bool(voice_path and Path(voice_path).is_file())
     if voice_exists:
         cmd += ["-i", str(voice_path)]
@@ -608,7 +613,8 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
     audio_inputs = []
     next_idx = len(montage)
     if music_exists:
-        filters.append(f"[{next_idx}:a]volume=0.10[music]")
+        # Keep GTA VI soundtrack clearly audible beneath narration.
+        filters.append(f"[{next_idx}:a]volume=0.18[music]")
         audio_inputs.append("[music]")
         next_idx += 1
     if voice_exists:
