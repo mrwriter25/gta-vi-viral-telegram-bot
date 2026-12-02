@@ -28,6 +28,7 @@ ROCKSTAR_CLIPS_ZIP = "https://media.rockstargames.com/VI/downloads/videos/GTAVI_
 GAMEPLAY_KEYWORDS = ("gameplay", "game-play", "trailer", "extended", "launch", "out now", "out_now", "pre-load")
 ROCKSTAR_CACHE = Path("assets/rockstar_clips")
 VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
+DIRECT_VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_DIRECT_VIDEO_URLS", "")) if x.strip()]
 ADMIN_IDS = {int(x.strip()) for x in re.split(r"[,;\n]+", os.getenv("TELEGRAM_ADMIN_IDS", "")) if x.strip().isdigit()}
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
 FALLBACK_FEEDS = [
@@ -129,14 +130,70 @@ async def make_script(articles):
 
 
 def allowed_video_url(url):
+    """Allow known video platforms or explicit HTTPS media-file URLs."""
     try:
-        host = (urlparse(url).hostname or "").lower()
-        return urlparse(url).scheme in ("http", "https") and (
-            host == "youtu.be" or host.endswith(".youtube.com") or host == "youtube.com"
-            or host == "tiktok.com" or host.endswith(".tiktok.com")
-        )
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("http", "https") or not host:
+            return False
+        platform = (host == "youtu.be" or host.endswith(".youtube.com")
+                    or host == "youtube.com" or host == "tiktok.com"
+                    or host.endswith(".tiktok.com"))
+        direct_file = parsed.scheme == "https" and parsed.path.lower().endswith(
+            (".mp4", ".m4v", ".mov", ".webm"))
+        return platform or direct_file
     except Exception:
         return False
+
+def verify_video_file(path):
+    """Reject HTML/error downloads and files without a readable video stream."""
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size < 100_000:
+        return False
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=8,
+        )
+        return probe.returncode == 0 and "video" in (probe.stdout or "").lower()
+    except Exception:
+        return False
+
+def download_direct_video(url, workdir):
+    """Download a public HTTPS video file with a size cap and ffprobe validation."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.path.lower().endswith(
+        (".mp4", ".m4v", ".mov", ".webm")
+    ):
+        return None
+    target = Path(workdir) / "direct_source.mp4"
+    request = urllib.request.Request(url, headers={
+        "User-Agent": "GtaViNewsBot/1.0",
+        "Accept": "video/*,application/octet-stream;q=0.8",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response, target.open("wb") as out:
+            if "text/html" in response.headers.get("Content-Type", "").lower():
+                raise RuntimeError("Source returned HTML, not a video")
+            total = 0
+            while True:
+                block = response.read(256 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > 90_000_000:
+                    raise RuntimeError("Direct source exceeds 90 MB")
+                out.write(block)
+        if verify_video_file(target):
+            logging.info("Direct video verified from %s", parsed.netloc)
+            return target
+        target.unlink(missing_ok=True)
+        logging.warning("Direct video failed ffprobe validation: %s", parsed.netloc)
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        logging.warning("Direct video source failed %s: %s", parsed.netloc, str(exc)[:160])
+    return None
 
 def get_rockstar_clip_cache():
     """Cache short GTA VI shots through GTA Town's public no-key MCP endpoint."""
@@ -146,8 +203,8 @@ def get_rockstar_clip_cache():
     ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
     cached = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
               if p.is_file() and p.stat().st_size > 100_000]
-    if cached:
-        logging.info("GTA Town footage cache hit: %s MP4 clips", len(cached))
+    if len(cached) >= 5:
+        logging.info("GTA footage cache already has %s MP4 clips", len(cached))
         return cached
 
     endpoint = "https://gtatown.com/mcp"
@@ -256,9 +313,23 @@ def get_rockstar_clip_cache():
                     # Fallback across line breaks / markdown variants.
                     for match in re.finditer(r"\(([a-z]{1,3}\d{0,3}-\d{2,4})\).*?MP4:\s*(https?://[^\s<>]+)", obj, re.I | re.S):
                         direct_clip_urls[match.group(1)] = match.group(2).rstrip(".,)")
-        find_ids(search)
+        # Broaden the search to multiple official trailer topics.
+        search_queries = [
+            "GTA VI official Rockstar trailer driving cars Vice City",
+            "GTA VI official trailer Lucia Jason character scenes",
+            "GTA VI official trailer police chase action vehicles",
+            "GTA VI launch trailer coast boats aircraft scenery",
+            "GTA VI extended look Rockstar street scenes",
+        ]
+        for query in search_queries:
+            try:
+                search = tool_call("search_footage", arguments_for(search_tool, {"query": query}))
+                find_ids(search)
+                logging.info("GTA Town footage query completed: %s", query)
+            except Exception as search_error:
+                logging.warning("GTA Town query skipped: %s", str(search_error)[:180])
         shot_ids = list(dict.fromkeys(shot_ids))
-        logging.info("GTA Town search returned %s shot IDs", len(shot_ids))
+        logging.info("GTA Town multi-search returned %s unique shot IDs", len(shot_ids))
 
         def get_url(obj):
             if isinstance(obj, dict):
@@ -282,7 +353,7 @@ def get_rockstar_clip_cache():
                     return match.group(0).rstrip(".,)") if match else None
             return None
 
-        for shot_id in shot_ids[:10]:
+        for shot_id in shot_ids[:24]:
             wanted = {"shot_id": shot_id, "id": shot_id, "clip_id": shot_id,
                       "aspect_ratio": "9:16", "ratio": "9:16"}
             args = arguments_for(clip_tool, wanted)
@@ -343,7 +414,7 @@ def get_rockstar_clip_cache():
                 if target.is_file() and target.stat().st_size > 100_000:
                     logging.info("Cached GTA Town shot=%s bytes=%s", shot_id, target.stat().st_size)
                     cached.append(target)
-                    if len(cached) >= 2:
+                    if len(cached) >= 5:
                         break
                 else:
                     target.unlink(missing_ok=True)
@@ -358,18 +429,22 @@ def get_rockstar_clip_cache():
     return cached
 
 def download_source_clip(urls, workdir):
-    """Use cached official clips first; otherwise try configured source URLs."""
-    # Do not fetch the large Rockstar ZIP synchronously in /make.
-    # Use already-cached official files; network source attempts have strict limits.
-    official = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
-                if p.is_file() and p.stat().st_size > 100_000]
+    """Try cached trailer shots, direct public MP4s, then video platforms."""
+    official = [p for p in ROCKSTAR_CACHE.glob("*.mp4") if verify_video_file(p)]
     if official:
         picked = random.choice(official)
         logging.info("Using cached GTA Town fan footage: %s", picked.name)
         return picked, "https://gtatown.com/creators/footage"
-    for url in list(dict.fromkeys(urls))[:2]:
+    combined_urls = list(dict.fromkeys(DIRECT_VIDEO_URLS + urls))
+    random.shuffle(combined_urls)
+    for url in combined_urls[:6]:
         if not allowed_video_url(url):
             logging.warning("Skipping unsupported video URL host")
+            continue
+        if urlparse(url).path.lower().endswith((".mp4", ".m4v", ".mov", ".webm")):
+            direct = download_direct_video(url, workdir)
+            if direct:
+                return direct, url
             continue
         template = str(Path(workdir) / "source.%(ext)s")
         command = [
@@ -386,9 +461,10 @@ def download_source_clip(urls, workdir):
                           if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
             if result.returncode == 0 and candidates:
                 candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
-                if candidates[0].stat().st_size > 100_000:
-                    logging.info("Downloaded video source host=%s", urlparse(url).netloc)
-                    return candidates[0], url
+                valid = next((p for p in candidates if verify_video_file(p)), None)
+                if valid:
+                    logging.info("Downloaded and verified video source host=%s", urlparse(url).netloc)
+                    return valid, url
             diagnostic = (result.stderr or "") + "\n" + (result.stdout or "")
             if "Sign in to confirm" in diagnostic or "not a bot" in diagnostic.lower():
                 logging.warning("This video host requires verification; skipping URL and trying the next configured source.")
@@ -466,7 +542,7 @@ async def status(message: Message):
     ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
     clips = [p for p in ROCKSTAR_CACHE.glob("*.mp4") if p.is_file() and p.stat().st_size > 100_000]
     cache_mb = sum(p.stat().st_size for p in clips) / (1024 * 1024)
-    video_sources = len([u for u in VIDEO_URLS if allowed_video_url(u)])
+    video_sources = len([u for u in VIDEO_URLS + DIRECT_VIDEO_URLS if allowed_video_url(u)])
     await message.answer(
         "🛠 GTA VI Bot status\n"
         f"Videoklipp i cache: {len(clips)} ({cache_mb:.1f} MB)\n"
@@ -485,14 +561,15 @@ async def sources(message: Message):
 
 @router.message(Command("clips"))
 async def clips(message: Message):
-    if not VIDEO_URLS:
+    if not VIDEO_URLS and not DIRECT_VIDEO_URLS:
         await message.answer(
-            "Inga videolänkar konfigurerade. Lägg till GTA_VIDEO_URLS i Render Environment.\n"
-            "Använd endast offentliga klipp du har rätt att återanvända. Separera länkar med kommatecken."
+            "Boten söker automatiskt i GTA Towns trailerbibliotek.\n"
+            "Valfritt: lägg till GTA_VIDEO_URLS (YouTube/TikTok) eller GTA_DIRECT_VIDEO_URLS (direkta HTTPS MP4/MOV/WebM)."
         )
         return
-    hosts = [urlparse(u).netloc for u in VIDEO_URLS if allowed_video_url(u)]
-    await message.answer("Videokällor (" + str(len(hosts)) + "):\n" + "\n".join(u for u in VIDEO_URLS if allowed_video_url(u))[:3500] +
+    all_urls = VIDEO_URLS + DIRECT_VIDEO_URLS
+    hosts = [urlparse(u).netloc for u in all_urls if allowed_video_url(u)]
+    await message.answer("Videokällor (" + str(len(hosts)) + "):\n" + "\n".join(u for u in all_urls if allowed_video_url(u))[:3500] +
                          "\n\nBotten försöker hämta första tillgängliga källan vid /make. Kontrollera alltid licens och kreditering.")
 
 @router.message(Command("make"))
