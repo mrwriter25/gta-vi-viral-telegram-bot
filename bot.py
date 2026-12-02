@@ -114,27 +114,27 @@ async def fetch_youtube_sources():
         return [], [f"YouTube API: {type(exc).__name__}"]
 
 async def fetch_sources():
-    # Fetch RSS and YouTube metadata concurrently. YouTube search returns
-    # public titles/descriptions and links; it does not download video files.
+    # Fetch RSS feeds and YouTube metadata at the same time to reduce waiting.
     urls = list(dict.fromkeys(SOURCE_URLS + FALLBACK_FEEDS))[:8]
     timeout = aiohttp.ClientTimeout(total=9, connect=4)
     headers = {"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-FactShortBot/1.0)", "Accept": "application/rss+xml, application/atom+xml, application/xml, */*"}
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        async def fetch_one(url):
-            p = urlparse(url)
-            if p.scheme not in ("http", "https") or not p.netloc:
-                return [], ["Ogiltig URL"]
-            try:
-                async with session.get(url, allow_redirects=True) as response:
-                    if response.status != 200:
-                        return [], [f"{p.netloc}: HTTP {response.status}"]
-                    body = await response.text(errors="replace")
-                    return parse_feed(body, str(response.url)), []
-            except Exception as exc:
-                logging.info("RSS source skipped (%s): %s", p.netloc, type(exc).__name__)
-                return [], [f"{p.netloc}: {type(exc).__name__}"]
-        batches = await asyncio.gather(*(fetch_one(url) for url in urls))
-    yt_articles, yt_errors = await fetch_youtube_sources()
+    async def fetch_rss():
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async def fetch_one(url):
+                p = urlparse(url)
+                if p.scheme not in ("http", "https") or not p.netloc:
+                    return [], ["Ogiltig URL"]
+                try:
+                    async with session.get(url, allow_redirects=True) as response:
+                        if response.status != 200:
+                            return [], [f"{p.netloc}: HTTP {response.status}"]
+                        body = await response.text(errors="replace")
+                        return parse_feed(body, str(response.url)), []
+                except Exception as exc:
+                    logging.info("RSS source skipped (%s): %s", p.netloc, type(exc).__name__)
+                    return [], [f"{p.netloc}: {type(exc).__name__}"]
+            return await asyncio.gather(*(fetch_one(url) for url in urls))
+    batches, (yt_articles, yt_errors) = await asyncio.gather(fetch_rss(), fetch_youtube_sources())
     results = [article for batch, _ in batches for article in batch] + yt_articles
     errors = [error for _, batch_errors in batches for error in batch_errors] + yt_errors
     unique, seen = [], set()
@@ -525,7 +525,8 @@ def render_video(script, outpath, clip_path=None):
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script.replace("\n", " ")) if s.strip()][:7]
     if not sentences:
         sentences = [script[:200]]
-    duration = max(10, min(14, len(sentences) * 2.0))
+    # Keep shorts concise: fewer encoded frames means faster rendering on Render's free CPU.
+    duration = max(8, min(10, len(sentences) * 1.6))
     with tempfile.TemporaryDirectory() as td:
         srt = Path(td) / "captions.srt"
         def stamp(t):
@@ -558,7 +559,7 @@ def render_video(script, outpath, clip_path=None):
         else:
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(outpath)]
-        logging.info("FFmpeg started: 360x640, 10fps, short low-memory encode")
+        logging.info("FFmpeg started: 360x640, 10fps, max 10s fast low-memory encode")
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         except subprocess.TimeoutExpired:
