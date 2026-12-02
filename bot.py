@@ -147,30 +147,51 @@ async def fetch_sources():
 
 async def make_script(articles):
     if not articles:
-        raise RuntimeError("RSS-källorna nådde fram men innehöll inga matchande GTA VI-artiklar.")
-    material = "\n\n".join(f"Rubrik: {a['title']}\nUtdrag: {a['description']}\nURL: {a['url']}" for a in articles[:4])
+        raise RuntimeError("Inga GTA VI-källor hittades.")
+    material = "\n\n".join(
+        f"KÄLLA {i+1}\nRubrik: {a['title']}\nUtdrag: {a['description'][:1400]}\nURL: {a['url']}"
+        for i, a in enumerate(articles[:5])
+    )
     if OPENAI_KEY:
         try:
             from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=OPENAI_KEY, timeout=18.0, max_retries=0)
+            client = AsyncOpenAI(api_key=OPENAI_KEY, timeout=25.0, max_retries=0)
             response = await client.responses.create(
                 model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
                 input=[
-                    {"role": "system", "content": "Skriv ett svenskt, cirka 25 sekunders faktamanus för en GTA VI short. Använd ENDAST fakta i källutdragen. Inga spekulationer eller påhitt. Om utdragen är tunna, säg det. Kort hook och högst fem meningar."},
-                    {"role": "user", "content": material},
+                    {"role": "system", "content": (
+                        "Du är huvudmanusförfattare för en professionell svensk TikTok-kanal om Grand Theft Auto VI. "
+                        "Skriv ENDAST berättarrösten, på naturlig och energisk svenska, cirka 45–60 ord (20–25 sekunder). "
+                        "Struktur: 1) omedelbar hook som skapar nyfikenhet, 2) en tydlig huvudpoäng, "
+                        "3) konkret detalj om spelet, Jason, Lucia, Vice City eller Leonida, "
+                        "4) avsluta med en kort fråga som lockar kommentarer. "
+                        "Välj EN huvudvinkel per video och undvik att rada upp fakta. Skriv som en människa som berättar, "
+                        "med korta meningar, tydlig rytm och hög retention. "
+                        "Använd bara påståenden som stöds av källutdragen eller tydligt etablerad officiell spelinformation. "
+                        "Hitta aldrig på uppdrag, system, val, slut, dialog, scener eller karaktärsdetaljer. "
+                        "Påstå inte att ett 'criminal profile'-system, ankle-monitor-system eller en viss förgrenad final finns "
+                        "om källorna inte uttryckligen bekräftar det. Skilj fakta från spekulation. "
+                        "Inga rubriker, tidskoder, punktlistor, emojis, hashtags, källhänvisningar eller bildinstruktioner. "
+                        "Returnera endast texten som ska läsas upp."
+                    )},
+                    {"role": "user", "content": (
+                        "Skapa ett nytt TikTok-manus. Välj den mest intressanta och bäst belagda vinkeln. "
+                        "Variera mellan spelvärlden, Jason, Lucia, deras relation, aktiviteter och verifierade val/scenarier. "
+                        "Om materialet inte stödjer en specifik mekanik, utelämna den.\n\n" + material
+                    )},
                 ],
             )
-            text = response.output_text.strip()
-            if text:
-                return text
+            script = response.output_text.strip()
+            if script:
+                return script
         except Exception:
             logging.exception("OpenAI script generation failed; use source-derived fallback")
     first = articles[0]
-    excerpt = first["description"].strip()
+    title = first["title"].strip()
+    excerpt = re.sub(r"https?://\\S+", "", first["description"].strip())[:220]
     if excerpt:
-        return f"GTA VI – en ny uppdatering att granska.\n\nKällans rubrik är: {first['title']}.\n\nI utdraget står: {excerpt[:450]}.\n\nDet här är vad källan faktiskt uppger. Läs originalet innan du drar egna slutsatser."
-    return f"GTA VI – en ny artikel har publicerats.\n\nRubriken från {urlparse(first['feed']).netloc} lyder: {first['title']}.\n\nVi har bara rubriken i flödet och lägger därför inte till fler detaljer. Öppna källan för hela sammanhanget."
-
+        return f"Det här kan förändra hur du ser på GTA VI. {title}. {excerpt} Vad tycker du om det här?"
+    return f"Det händer nytt kring GTA VI. {title}. Vad vill du helst se mer av i spelet?"
 
 def allowed_video_url(url):
     """Allow known video platforms or explicit HTTPS media-file URLs."""
@@ -521,39 +542,102 @@ def download_source_clip(urls, workdir):
     logging.error("No verified gameplay clip could be downloaded from configured sources")
     return None, None
 
-def render_video(script, outpath, clip_path=None):
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", script.replace("\n", " ")) if s.strip()][:7]
-    if not sentences:
-        sentences = [script[:200]]
-    # Keep shorts concise: fewer encoded frames means faster rendering on Render's free CPU.
-    duration = max(8, min(10, len(sentences) * 1.6))
-    with tempfile.TemporaryDirectory() as td:
-        # Render clean gameplay only: no burned-in subtitles, source labels, or descriptions.
-        selected_clip = Path(clip_path) if clip_path else CLIP
-        if not selected_clip.is_file():
-            raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt. Kontrollera officiell klippcache eller GTA_VIDEO_URLS.")
-        inputs = ["-stream_loop", "-1", "-i", str(selected_clip)]
-        # TikTok-ready vertical output: smooth 30 fps and 720p, with high-quality scaling.
-        video_filter = "fps=30,scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,crop=720:1280,setsar=1"
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1", *inputs]
-        music_exists = MUSIC.is_file()
-        if music_exists:
-            cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
-        cmd += ["-t", str(duration), "-vf", video_filter, "-r", "30", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "23", "-maxrate", "5000k", "-bufsize", "10000k", "-pix_fmt", "yuv420p"]
-        if music_exists:
-            cmd += ["-map", "0:v:0", "-map", "1:a:0", "-af", "volume=0.15", "-c:a", "aac"]
-        else:
-            cmd += ["-an"]
-        cmd += ["-movflags", "+faststart", str(outpath)]
-        logging.info("FFmpeg started: TikTok vertical 720x1280, 30fps, CRF 23, clean footage")
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
-        except subprocess.TimeoutExpired:
-            logging.exception("Gameplay footage encode exceeded 70 seconds; no synthetic fallback will be produced")
-            raise RuntimeError("Renderingen av det riktiga GTA-klippet tog för lång tid. Ingen bakgrundsvideo ersätts.")
-        if proc.returncode:
-            logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
-            raise RuntimeError("FFmpeg kunde inte koda det riktiga GTA VI-klippet. Se Render-loggen för codec-/resursfelet.")
+def generate_voiceover(script, voice_path):
+    """Generate Swedish narration using the configured OpenAI API key."""
+    if not OPENAI_KEY:
+        return False
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=OPENAI_KEY, timeout=35.0, max_retries=0)
+        speech = client.audio.speech.create(
+            model=os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts"),
+            voice=os.getenv("OPENAI_TTS_VOICE", "onyx"),
+            input=script,
+            instructions="Speak fluent Swedish. Sound like an energetic, confident gaming creator. Natural pacing, clear pronunciation, expressive but not shouting. Do not add words."
+        )
+        speech.stream_to_file(str(voice_path))
+        return voice_path.is_file() and voice_path.stat().st_size > 1000
+    except Exception:
+        logging.exception("Voiceover generation failed; render will use music only")
+        return False
+
+def media_duration(path):
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=8
+        )
+        return max(8.0, min(35.0, float(probe.stdout.strip()))) if probe.returncode == 0 else 22.0
+    except Exception:
+        return 22.0
+
+def render_video(script, outpath, clip_path=None, voice_path=None):
+    duration = media_duration(voice_path) if voice_path and Path(voice_path).is_file() else 22.0
+    selected_clip = Path(clip_path) if clip_path else CLIP
+    if not selected_clip.is_file():
+        raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt.")
+    # Use up to three different locally cached shots rather than looping one shot for the whole video.
+    candidates = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
+                  if p.is_file() and p.stat().st_size > 100_000 and p.resolve() != selected_clip.resolve()]
+    random.shuffle(candidates)
+    montage = [selected_clip] + candidates[:2]
+    segment_duration = duration / len(montage)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+           "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1"]
+    for clip in montage:
+        cmd += ["-stream_loop", "-1", "-i", str(clip)]
+    music_exists = MUSIC.is_file()
+    if music_exists:
+        cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
+    voice_exists = bool(voice_path and Path(voice_path).is_file())
+    if voice_exists:
+        cmd += ["-i", str(voice_path)]
+
+    filters = []
+    video_labels = []
+    for idx in range(len(montage)):
+        label = f"v{idx}"
+        filters.append(
+            f"[{idx}:v]trim=duration={segment_duration:.3f},setpts=PTS-STARTPTS,"
+            "fps=30,scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop=720:1280,setsar=1[{label}]"
+        )
+        video_labels.append(f"[{label}]")
+    filters.append("".join(video_labels) + f"concat=n={len(montage)}:v=1:a=0[vout]")
+    audio_inputs = []
+    next_idx = len(montage)
+    if music_exists:
+        filters.append(f"[{next_idx}:a]volume=0.10[music]")
+        audio_inputs.append("[music]")
+        next_idx += 1
+    if voice_exists:
+        filters.append(f"[{next_idx}:a]volume=1.0[voice]")
+        audio_inputs.append("[voice]")
+    if len(audio_inputs) == 2:
+        filters.append("[voice][music]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+    elif len(audio_inputs) == 1:
+        filters.append(f"{audio_inputs[0]}anull[aout]")
+
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]"]
+    if audio_inputs:
+        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-t", f"{duration:.3f}", "-r", "30", "-c:v", "libx264",
+            "-threads", "1", "-preset", "ultrafast", "-crf", "22",
+            "-maxrate", "6000k", "-bufsize", "12000k", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(outpath)]
+    logging.info("FFmpeg TikTok edit: 720x1280 30fps, %s clips, voice=%s, music=%s",
+                 len(montage), voice_exists, music_exists)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=105)
+    except subprocess.TimeoutExpired:
+        logging.exception("TikTok video encode exceeded 105 seconds")
+        raise RuntimeError("Videorenderingen tog för lång tid på Render. Prova igen.")
+    if proc.returncode:
+        logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
+        raise RuntimeError("FFmpeg kunde inte skapa TikTok-videon. Se Render-loggen.")
 
 @router.message(Command("start"))
 async def start(message: Message):
@@ -642,11 +726,18 @@ async def _make_job(message: Message):
             if clip is None:
                 raise RuntimeError("Videokällorna svarade inte inom tidsgränsen eller blockerade Render. Lägg till en fungerande offentlig gameplay-videolänk i Render → Environment → GTA_VIDEO_URLS (högst två länkar testas per /make). Ingen bakgrundsvideo skickas.")
 
+            phase = "berättarröst"
+            voice = Path(td) / "narration.mp3"
+            await status.edit_text("🎙 Skapar svensk berättarröst och klipper videon…")
+            voice_ok = await asyncio.wait_for(
+                asyncio.to_thread(generate_voiceover, script, voice),
+                timeout=42,
+            )
             phase = "render"
-            await status.edit_text("⚡ Klippet är valt. Renderar MP4 med undertexter…")
+            await status.edit_text("🎬 Klipper ihop TikTok-video i 9:16 med 30 FPS…")
             await asyncio.wait_for(
-                asyncio.to_thread(render_video, script, output, clip),
-                timeout=110,
+                asyncio.to_thread(render_video, script, output, clip, voice if voice_ok else None),
+                timeout=125,
             )
             if not output.is_file() or output.stat().st_size < 100_000:
                 raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
