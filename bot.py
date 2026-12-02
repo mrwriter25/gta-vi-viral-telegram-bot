@@ -28,6 +28,7 @@ ROCKSTAR_CLIPS_ZIP = "https://media.rockstargames.com/VI/downloads/videos/GTAVI_
 GAMEPLAY_KEYWORDS = ("gameplay", "game-play", "trailer", "extended", "launch", "out now", "out_now", "pre-load")
 ROCKSTAR_CACHE = Path("assets/rockstar_clips")
 VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_VIDEO_URLS", "")) if x.strip()]
+ADMIN_IDS = {int(x.strip()) for x in re.split(r"[,;\n]+", os.getenv("TELEGRAM_ADMIN_IDS", "")) if x.strip().isdigit()}
 MUSIC = Path(os.getenv("MUSIC_PATH", "assets/music.mp3"))
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
@@ -450,7 +451,7 @@ def render_video(script, outpath, clip_path=None):
 
 @router.message(Command("start"))
 async def start(message: Message):
-    await message.answer("🎮 GTA VI Shorts Studio\n\n/make — skapa ett faktabaserat short\n/sources — visa källstatus\n\nMP4 skickas till dig för granskning. Publicering sker manuellt.")
+    await message.answer("🎮 GTA VI Shorts Studio\n\n/make — skapa ett faktabaserat short\n/status — botstatus\n/sources — visa nyhetskällor\n/clips — videokällor\n/id — visa ditt Telegram-ID\n\nMP4 skickas till dig för granskning. Publicering sker manuellt.")
 
 @router.message(Command("id"))
 async def show_id(message: Message):
