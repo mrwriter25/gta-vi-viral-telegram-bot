@@ -309,8 +309,8 @@ def get_rockstar_clip_cache():
     ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
     cached = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
               if p.is_file() and p.stat().st_size > 100_000]
-    if len(cached) >= 5:
-        logging.info("GTA footage cache already has %s MP4 clips", len(cached))
+    if len(cached) >= 3:
+        logging.info("GTA footage cache already has %s MP4 clips; enough for montage", len(cached))
         return cached
 
     endpoint = "https://gtatown.com/mcp"
@@ -462,7 +462,7 @@ def get_rockstar_clip_cache():
                     return match.group(0).rstrip(".,)") if match else None
             return None
 
-        for shot_id in shot_ids[:24]:
+        for shot_id in shot_ids[:8]:
             wanted = {"shot_id": shot_id, "id": shot_id, "clip_id": shot_id,
                       "aspect_ratio": "9:16", "ratio": "9:16"}
             args = arguments_for(clip_tool, wanted)
@@ -523,7 +523,8 @@ def get_rockstar_clip_cache():
                 if target.is_file() and target.stat().st_size > 100_000:
                     logging.info("Cached GTA Town shot=%s bytes=%s", shot_id, target.stat().st_size)
                     cached.append(target)
-                    if len(cached) >= 5:
+                    if len(cached) >= 3:
+                        logging.info("GTA footage cache warmed with %s clips; stopping to avoid CDN rate limits", len(cached))
                         break
                 else:
                     target.unlink(missing_ok=True)
@@ -797,9 +798,10 @@ async def _make_job(message: Message):
                 raise RuntimeError("Inget verifierat GTA VI-klipp finns. Vänta på cachehämtningen eller lägg till en direkt MP4-länk i GTA_DIRECT_VIDEO_URLS.")
             phase = "render"
             await safe_status_edit(status, "🎬 Snabbrenderar GTA VI-edit i 9:16 med musik…")
-            await asyncio.wait_for(
-                asyncio.to_thread(render_video, "", output, clip, None), timeout=65
-            )
+            # Do not wrap to_thread in a shorter wait_for: cancelling the await
+            # does not stop FFmpeg's worker thread and deletes TemporaryDirectory
+            # while FFmpeg is still writing the MP4. render_video has its own 85s timeout.
+            await asyncio.to_thread(render_video, "", output, clip, None)
             if not output.is_file() or output.stat().st_size < 100_000:
                 raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
             logging.info("/make fast render finished size=%s", output.stat().st_size)
