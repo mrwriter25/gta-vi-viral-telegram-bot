@@ -34,36 +34,43 @@ DIRECT_VIDEO_URLS = [x.strip() for x in re.split(r"[,;\n]+", os.getenv("GTA_DIRE
 ADMIN_IDS = {int(x.strip()) for x in re.split(r"[,;\n]+", os.getenv("TELEGRAM_ADMIN_IDS", "")) if x.strip().isdigit()}
 # This path must point to a GTA VI track that the channel is licensed to use.
 MUSIC = Path(os.getenv("GTA_VI_MUSIC_PATH", os.getenv("MUSIC_PATH", "assets/music.mp3")))
+# Mixkit "Games Music" by Grigoriy Nuzhny; see the Mixkit Free Stock Music License.
 MIXKIT_MUSIC_URL = os.getenv("MIXKIT_MUSIC_URL", "https://assets.mixkit.co/music/706/706.mp3").strip()
 
 def ensure_background_music():
-    """Fetch a Mixkit-licensed background track on startup/render if no local track exists."""
+    """Use a local licensed track, otherwise fetch and validate the configured Mixkit track."""
+    temp_path = MUSIC.with_suffix(MUSIC.suffix + ".download")
     if MUSIC.is_file() and MUSIC.stat().st_size > 100_000:
         return True
     try:
+        if not MIXKIT_MUSIC_URL.startswith("https://assets.mixkit.co/"):
+            raise RuntimeError("MIXKIT_MUSIC_URL must be an HTTPS Mixkit asset URL")
         MUSIC.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = MUSIC.with_suffix(MUSIC.suffix + ".download")
-        request = urllib.request.Request(
-            MIXKIT_MUSIC_URL,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; GTA-VI-Shorts-Bot/1.0)"}
-        )
-        with urllib.request.urlopen(request, timeout=25) as response, temp_path.open("wb") as target:
+        request = urllib.request.Request(MIXKIT_MUSIC_URL, headers={"User-Agent": "GtaViNewsBot/1.0", "Accept": "audio/mpeg,*/*;q=0.5"})
+        total = 0
+        with urllib.request.urlopen(request, timeout=20) as response, temp_path.open("wb") as target:
             content_type = response.headers.get("Content-Type", "").lower()
-            data = response.read(15_000_000)
-            if len(data) < 100_000 or (b"<html" in data[:512].lower()):
-                raise RuntimeError(f"Unexpected audio response ({content_type}, {len(data)} bytes)")
-            target.write(data)
+            while True:
+                block = response.read(256 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > 15_000_000:
+                    raise RuntimeError("Music file exceeds 15 MB")
+                target.write(block)
+        if total < 100_000 or temp_path.read_bytes()[:512].lower().lstrip().startswith(b"<html"):
+            raise RuntimeError(f"Mixkit did not return valid audio ({content_type}, {total} bytes)")
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(temp_path)], capture_output=True, text=True, timeout=8)
+        if probe.returncode != 0 or "audio" not in (probe.stdout or "").lower():
+            raise RuntimeError("Downloaded Mixkit file contains no readable audio stream")
         temp_path.replace(MUSIC)
-        logging.info("Downloaded licensed Mixkit background music to %s (%s bytes)", MUSIC, MUSIC.stat().st_size)
+        logging.info("Downloaded and validated Mixkit music (%s bytes)", total)
         return True
-    except Exception:
-        logging.exception("Could not fetch Mixkit background music")
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except Exception:
-            pass
+    except Exception as exc:
+        logging.error("Could not prepare background music: %s", str(exc)[:300])
+        temp_path.unlink(missing_ok=True)
         return False
+
 FALLBACK_FEEDS = [
     "https://www.gamespot.com/feeds/news/",
     "https://www.pcgamer.com/feeds.xml",
