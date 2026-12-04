@@ -649,16 +649,22 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
     next_idx = len(montage)
     if music_exists:
         # Keep GTA VI soundtrack clearly audible beneath narration.
-        filters.append(f"[{next_idx}:a]volume=0.18[music]")
+        filters.append(f"[{next_idx}:a]volume=0.09,afade=t=in:st=0:d=0.35[music]")
         audio_inputs.append("[music]")
         next_idx += 1
     if voice_exists:
-        filters.append(f"[{next_idx}:a]volume=1.0[voice]")
+        filters.append(f"[{next_idx}:a]loudnorm=I=-16:TP=-1.5:LRA=11[voice]")
         audio_inputs.append("[voice]")
+    fade_start = max(0.0, duration - 0.65)
     if len(audio_inputs) == 2:
-        filters.append("[voice][music]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+        filters.append(
+            f"[voice][music]amix=inputs=2:duration=first:dropout_transition=1,"
+            f"alimiter=limit=0.95,afade=t=out:st={fade_start:.2f}:d=0.65[aout]"
+        )
     elif len(audio_inputs) == 1:
-        filters.append(f"{audio_inputs[0]}anull[aout]")
+        filters.append(
+            f"{audio_inputs[0]}alimiter=limit=0.95,afade=t=out:st={fade_start:.2f}:d=0.65[aout]"
+        )
 
     cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]"]
     if audio_inputs:
