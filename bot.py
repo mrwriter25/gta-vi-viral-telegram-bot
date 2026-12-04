@@ -532,11 +532,24 @@ def get_rockstar_clip_cache():
     return cached
 
 def download_source_clip(urls, workdir):
-    """Try cached trailer shots, direct public MP4s, then video platforms."""
-    official = [p for p in ROCKSTAR_CACHE.glob("*.mp4") if verify_video_file(p)]
+    """Prefer verified GTA VI footage cached from the public footage catalogue."""
+    ROCKSTAR_CACHE.mkdir(parents=True, exist_ok=True)
+    official = [p for p in ROCKSTAR_CACHE.glob("*.mp4")
+                if p.is_file() and p.stat().st_size > 100_000 and verify_video_file(p)]
+    if not official:
+        # The previous code defined the GTA Town cache downloader but never called it.
+        # Warm the cache here, before falling back to user-configured URLs.
+        try:
+            logging.info("GTA VI footage cache empty; fetching verified clips from GTA Town")
+            official = get_rockstar_clip_cache()
+            official = [p for p in official
+                        if p.is_file() and p.stat().st_size > 100_000 and verify_video_file(p)]
+        except Exception as cache_error:
+            logging.warning("GTA VI footage cache fetch failed: %s", str(cache_error)[:240])
     if official:
         picked = random.choice(official)
-        logging.info("Using cached GTA Town fan footage: %s", picked.name)
+        logging.info("Using verified cached GTA VI footage: %s (%s clips available)",
+                     picked.name, len(official))
         return picked, "https://gtatown.com/creators/footage"
     combined_urls = list(dict.fromkeys(DIRECT_VIDEO_URLS + urls))
     random.shuffle(combined_urls)
