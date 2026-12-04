@@ -631,79 +631,72 @@ def media_duration(path):
         return 22.0
 
 def render_video(script, outpath, clip_path=None, voice_path=None):
-    duration = media_duration(voice_path) if voice_path and Path(voice_path).is_file() else 15.0
+    """Create a cinematic, music-led GTA VI fan edit: fast cuts, no captions or narration."""
+    duration = 16.0
     selected_clip = Path(clip_path) if clip_path else CLIP
     if not selected_clip.is_file():
         raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt.")
-    # Keep one selected shot for a short, predictable render on Render Free.
-    montage = [selected_clip]
-    segment_duration = duration
+
+    # Build a short montage from distinct, already-verified cached GTA VI clips.
+    candidates = [
+        p for p in ROCKSTAR_CACHE.glob("*.mp4")
+        if p.is_file() and p.stat().st_size > 100_000
+        and p.resolve() != selected_clip.resolve() and verify_video_file(p)
+    ]
+    random.shuffle(candidates)
+    montage = [selected_clip] + candidates[:5]
+    segment_duration = duration / len(montage)
+
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
            "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1"]
     for clip in montage:
         cmd += ["-stream_loop", "-1", "-i", str(clip)]
+
     music_exists = ensure_background_music()
     if not music_exists:
         raise RuntimeError(
-            "Kunde inte hämta bakgrundsmusiken från Mixkit. Kontrollera Render-nätverket "
-            "eller ange en egen ljudfil via GTA_VI_MUSIC_PATH."
+            "Kunde inte hämta bakgrundsmusiken. Kontrollera Mixkit-URL eller GTA_VI_MUSIC_PATH."
         )
     cmd += ["-stream_loop", "-1", "-i", str(MUSIC)]
-    voice_exists = bool(voice_path and Path(voice_path).is_file())
-    if voice_exists:
-        cmd += ["-i", str(voice_path)]
 
     filters = []
     video_labels = []
-    for idx in range(len(montage)):
+    for idx, clip in enumerate(montage):
         label = f"v{idx}"
         filters.append(
             f"[{idx}:v]trim=duration={segment_duration:.3f},setpts=PTS-STARTPTS,"
             "fps=24,scale=720:1280:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-            f"crop=720:1280,setsar=1[{label}]"
+            "crop=720:1280,setsar=1,eq=saturation=1.16:contrast=1.07:brightness=0.01,"
+            f"unsharp=3:3:0.35[{label}]"
         )
         video_labels.append(f"[{label}]")
     filters.append("".join(video_labels) + f"concat=n={len(montage)}:v=1:a=0[vout]")
-    audio_inputs = []
-    next_idx = len(montage)
-    if music_exists:
-        # Keep GTA VI soundtrack clearly audible beneath narration.
-        filters.append(f"[{next_idx}:a]volume=0.09,afade=t=in:st=0:d=0.35[music]")
-        audio_inputs.append("[music]")
-        next_idx += 1
-    if voice_exists:
-        filters.append(f"[{next_idx}:a]loudnorm=I=-16:TP=-1.5:LRA=11[voice]")
-        audio_inputs.append("[voice]")
-    fade_start = max(0.0, duration - 0.65)
-    if len(audio_inputs) == 2:
-        filters.append(
-            f"[voice][music]amix=inputs=2:duration=first:dropout_transition=1,"
-            f"alimiter=limit=0.95,afade=t=out:st={fade_start:.2f}:d=0.65[aout]"
-        )
-    elif len(audio_inputs) == 1:
-        filters.append(
-            f"{audio_inputs[0]}alimiter=limit=0.95,afade=t=out:st={fade_start:.2f}:d=0.65[aout]"
-        )
 
-    cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]"]
-    if audio_inputs:
-        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
-    else:
-        cmd += ["-an"]
-    cmd += ["-t", f"{duration:.3f}", "-r", "24", "-c:v", "libx264",
-            "-threads", "2", "-preset", "ultrafast", "-crf", "24",
-            "-maxrate", "4000k", "-bufsize", "8000k", "-pix_fmt", "yuv420p",
+    music_idx = len(montage)
+    fade_start = max(0.0, duration - 0.8)
+    filters.append(
+        f"[{music_idx}:a]volume=0.72,afade=t=in:st=0:d=0.35,"
+        f"afade=t=out:st={fade_start:.2f}:d=0.8,alimiter=limit=0.95[aout]"
+    )
+
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]", "-map", "[aout]",
+            "-t", f"{duration:.3f}", "-r", "24", "-c:v", "libx264",
+            "-threads", "2", "-preset", "ultrafast", "-crf", "23",
+            "-maxrate", "4500k", "-bufsize", "9000k", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-shortest",
             "-movflags", "+faststart", str(outpath)]
-    logging.info("FFmpeg TikTok edit: 720x1280 24fps fast scale, %s clips, voice=%s, music=%s",
-                 len(montage), voice_exists, music_exists)
+    logging.info(
+        "GTA VI cinematic edit: 720x1280 24fps, %s quick-cut clips, music-led, no captions/voice",
+        len(montage)
+    )
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=85)
     except subprocess.TimeoutExpired:
-        logging.exception("TikTok video encode exceeded 85 seconds")
-        raise RuntimeError("Videorenderingen tog för lång tid på Render. Kortare 15-sekundersrendering används nu; försök igen.")
+        logging.exception("Cinematic GTA VI edit exceeded 85 seconds")
+        raise RuntimeError("Videoredigeringen tog för lång tid på Render. Prova igen.")
     if proc.returncode:
         logging.error("ffmpeg failed: %s", proc.stderr[-2500:])
-        raise RuntimeError("FFmpeg kunde inte skapa TikTok-videon. Se Render-loggen.")
+        raise RuntimeError("FFmpeg kunde inte skapa GTA VI-editen. Se Render-loggen.")
 
 @router.message(Command("start"))
 async def start(message: Message):
@@ -792,17 +785,10 @@ async def _make_job(message: Message):
             if clip is None:
                 raise RuntimeError("Videokällorna svarade inte inom tidsgränsen eller blockerade Render. Lägg till en fungerande offentlig gameplay-videolänk i Render → Environment → GTA_VIDEO_URLS (högst två länkar testas per /make). Ingen bakgrundsvideo skickas.")
 
-            phase = "berättarröst"
-            voice = Path(td) / "narration.mp3"
-            await status.edit_text("🎙 Skapar svensk berättarröst och klipper videon…")
-            voice_ok = await asyncio.wait_for(
-                asyncio.to_thread(generate_voiceover, script, voice),
-                timeout=42,
-            )
             phase = "render"
-            await status.edit_text("🎬 Klipper ihop TikTok-video i 9:16 med 24 FPS…")
+            await status.edit_text("🎬 Skapar cinematic GTA VI-edit med snabba klipp och musik…")
             await asyncio.wait_for(
-                asyncio.to_thread(render_video, script, output, clip, voice if voice_ok else None),
+                asyncio.to_thread(render_video, script, output, clip, None),
                 timeout=100,
             )
             if not output.is_file() or output.stat().st_size < 100_000:
