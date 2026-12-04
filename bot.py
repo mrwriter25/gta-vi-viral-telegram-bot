@@ -757,6 +757,30 @@ async def make(message: Message):
     async with MAKE_LOCK:
         await _make_job(message)
 
+async def safe_status_edit(message, text, attempts=4):
+    """Telegram status updates are best-effort; never let a brief network reset kill rendering."""
+    for attempt in range(attempts):
+        try:
+            await message.edit_text(text)
+            return True
+        except Exception as exc:
+            if attempt == attempts - 1:
+                logging.warning("Telegram status update failed after %s attempts: %s", attempts, str(exc)[:240])
+                return False
+            delay = min(2 ** attempt, 8)
+            logging.warning("Telegram status update failed (attempt %s/%s); retrying in %ss: %s",
+                            attempt + 1, attempts, delay, str(exc)[:180])
+            await asyncio.sleep(delay)
+    return False
+
+
+async def safe_status_delete(message):
+    try:
+        await message.delete()
+    except Exception as exc:
+        logging.warning("Could not delete Telegram status message: %s", str(exc)[:180])
+
+
 async def _make_job(message: Message):
     status = await message.answer("⏳ /make startat — hämtar nyhetskällor…")
     phase = "RSS"
@@ -766,16 +790,16 @@ async def _make_job(message: Message):
         logging.info("/make RSS finished articles=%s errors=%s", len(articles), len(errors))
         if not articles:
             detail = "\n".join(errors[:4]) or "Inga matchande GTA VI-artiklar hittades just nu."
-            await status.edit_text("Kunde inte hitta källmaterial.\n\n" + detail[:2200])
+            await safe_status_edit(status, "Kunde inte hitta källmaterial.\n\n" + detail[:2200])
             return
 
         phase = "manus"
-        await status.edit_text("📰 Källor hittade. Skriver ett kort faktamanus…")
+        await safe_status_edit(status, "📰 Källor hittade. Skriver ett kort faktamanus…")
         script = await asyncio.wait_for(make_script(articles), timeout=22)
         logging.info("/make script finished chars=%s", len(script))
 
         phase = "videokälla"
-        await status.edit_text("🎮 Manus klart. Hämtar officiellt gameplay-klipp…")
+        await safe_status_edit(status, "🎮 Manus klart. Hämtar officiellt gameplay-klipp…")
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
             clip, clip_url = await asyncio.wait_for(
@@ -786,7 +810,7 @@ async def _make_job(message: Message):
                 raise RuntimeError("Videokällorna svarade inte inom tidsgränsen eller blockerade Render. Lägg till en fungerande offentlig gameplay-videolänk i Render → Environment → GTA_VIDEO_URLS (högst två länkar testas per /make). Ingen bakgrundsvideo skickas.")
 
             phase = "render"
-            await status.edit_text("🎬 Skapar cinematic GTA VI-edit med snabba klipp och musik…")
+            await safe_status_edit(status, "🎬 Skapar cinematic GTA VI-edit med snabba klipp och musik…")
             await asyncio.wait_for(
                 asyncio.to_thread(render_video, script, output, clip, None),
                 timeout=100,
@@ -796,24 +820,24 @@ async def _make_job(message: Message):
             logging.info("/make render finished size=%s", output.stat().st_size)
 
             phase = "upload"
-            await status.edit_text("📤 Videon är klar. Skickar den till Telegram…")
+            await safe_status_edit(status, "📤 Videon är klar. Skickar den till Telegram…")
             # Send only the video: no source list, description, or credit block in Telegram.
             await asyncio.wait_for(
                 message.answer_video(FSInputFile(output)),
                 timeout=90,
             )
-        await status.delete()
+        await safe_status_delete(status)
         logging.info("/make completed successfully")
     except asyncio.TimeoutError:
         logging.exception("/make timeout at phase=%s", phase)
-        await status.edit_text(
+        await safe_status_edit(status, 
             f"⏱️ /make tog för lång tid i steget: {phase}.\n"
             "Försök igen. Jag har lagt in timeout så boten inte ska fastna utan svar."
         )
     except Exception as exc:
         logging.exception("/make failed at phase=%s", phase)
         try:
-            await status.edit_text(f"❌ /make misslyckades i steget {phase}: {str(exc)[:1200]}")
+            await safe_status_edit(status, f"❌ /make misslyckades i steget {phase}: {str(exc)[:1200]}")
         except Exception:
             logging.exception("Could not update /make status message")
 
