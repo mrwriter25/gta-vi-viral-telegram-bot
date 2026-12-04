@@ -72,6 +72,9 @@ def ensure_background_music():
         return False
 
 FALLBACK_FEEDS = [
+    # GTA VI-focused feed: links to original reporting and distinguishes verified facts.
+    "https://gta6.how/news/rss.xml",
+    # Established games press feeds for independent reporting.
     "https://www.gamespot.com/feeds/news/",
     "https://www.pcgamer.com/feeds.xml",
     "https://feeds.feedburner.com/ign/news",
@@ -418,11 +421,14 @@ def get_rockstar_clip_cache():
                         direct_clip_urls[match.group(1)] = match.group(2).rstrip(".,)")
         # Broaden the search to multiple official trailer topics.
         search_queries = [
-            "GTA VI official Rockstar trailer driving cars Vice City",
-            "GTA VI official trailer Lucia Jason character scenes",
-            "GTA VI official trailer police chase action vehicles",
-            "GTA VI launch trailer coast boats aircraft scenery",
-            "GTA VI extended look Rockstar street scenes",
+            "GTA VI Rockstar official Vice City neon night driving cars",
+            "GTA VI Jason Duval official trailer character scenes",
+            "GTA VI Lucia Caminos official trailer character scenes",
+            "GTA VI police chase action vehicles official Rockstar trailer",
+            "GTA VI Leonida Keys boats beaches swamp airboat official trailer",
+            "GTA VI Port Gellhorn streets shops daytime official trailer",
+            "GTA VI launch trailer coast aircraft sunset scenery",
+            "GTA VI extended look Rockstar crowds wildlife street scenes",
         ]
         for query in search_queries:
             try:
