@@ -846,20 +846,27 @@ async def main():
     # are logged and retried with backoff instead of crashing the container.
     retry_delay = 5
     try:
-        await bot.delete_webhook(drop_pending_updates=False)
         while True:
             try:
+                # A temporary Telegram outage during startup must not crash Render.
+                # Retry webhook cleanup and polling together until Telegram is reachable.
+                logging.info("Preparing Telegram polling (retry delay=%ss)", retry_delay)
+                await bot.delete_webhook(drop_pending_updates=False)
                 logging.info("Starting Telegram polling supervisor")
                 await dispatcher.start_polling(
                     bot,
                     polling_timeout=30,
                     close_bot_session=False,
                 )
-                logging.warning("Telegram polling stopped unexpectedly; retrying in %s seconds", retry_delay)
+                logging.warning("Telegram polling stopped unexpectedly")
+                retry_delay = 5
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logging.exception("Telegram polling crashed; retrying in %s seconds", retry_delay)
+            except Exception as exc:
+                logging.exception(
+                    "Telegram startup/polling failed; retrying in %s seconds: %s",
+                    retry_delay, str(exc)[:240]
+                )
             await asyncio.sleep(retry_delay)
             retry_delay = min(retry_delay * 2, 60)
     finally:
