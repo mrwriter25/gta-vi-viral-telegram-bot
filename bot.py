@@ -632,7 +632,7 @@ def media_duration(path):
 
 def render_video(script, outpath, clip_path=None, voice_path=None):
     """Create a cinematic, music-led GTA VI fan edit: fast cuts, no captions or narration."""
-    duration = 16.0
+    duration = 12.0
     selected_clip = Path(clip_path) if clip_path else CLIP
     if not selected_clip.is_file():
         raise RuntimeError("Inget riktigt GTA VI-gameplayklipp tillgängligt.")
@@ -641,10 +641,10 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
     candidates = [
         p for p in ROCKSTAR_CACHE.glob("*.mp4")
         if p.is_file() and p.stat().st_size > 100_000
-        and p.resolve() != selected_clip.resolve() and verify_video_file(p)
+        and p.resolve() != selected_clip.resolve()
     ]
     random.shuffle(candidates)
-    montage = [selected_clip] + candidates[:5]
+    montage = [selected_clip] + candidates[:2]
     segment_duration = duration / len(montage)
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -665,7 +665,7 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
         label = f"v{idx}"
         filters.append(
             f"[{idx}:v]trim=duration={segment_duration:.3f},setpts=PTS-STARTPTS,"
-            "fps=24,scale=720:1280:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+            "fps=20,scale=720:1280:force_original_aspect_ratio=increase:flags=fast_bilinear,"
             "crop=720:1280,setsar=1,eq=saturation=1.16:contrast=1.07:brightness=0.01,"
             f"unsharp=3:3:0.35[{label}]"
         )
@@ -680,13 +680,13 @@ def render_video(script, outpath, clip_path=None, voice_path=None):
     )
 
     cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]", "-map", "[aout]",
-            "-t", f"{duration:.3f}", "-r", "24", "-c:v", "libx264",
-            "-threads", "2", "-preset", "ultrafast", "-crf", "23",
+            "-t", f"{duration:.3f}", "-r", "20", "-c:v", "libx264",
+            "-threads", "2", "-preset", "ultrafast", "-crf", "25",
             "-maxrate", "4500k", "-bufsize", "9000k", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-shortest",
             "-movflags", "+faststart", str(outpath)]
     logging.info(
-        "GTA VI cinematic edit: 720x1280 24fps, %s quick-cut clips, music-led, no captions/voice",
+        "GTA VI FAST edit: 720x1280 20fps, %s quick-cut clips, music-led, no captions/voice",
         len(montage)
     )
     try:
@@ -782,64 +782,38 @@ async def safe_status_delete(message):
 
 
 async def _make_job(message: Message):
-    status = await message.answer("⏳ /make startat — hämtar nyhetskällor…")
-    phase = "RSS"
+    """Fast edit workflow: use warmed GTA VI cache; skip unused news and script API calls."""
+    status = await message.answer("⚡ Startar snabb GTA VI-edit…")
+    phase = "videokälla"
     try:
-        logging.info("/make started chat_id=%s", message.chat.id)
-        articles, errors = await asyncio.wait_for(fetch_sources(), timeout=12)
-        logging.info("/make RSS finished articles=%s errors=%s", len(articles), len(errors))
-        if not articles:
-            detail = "\n".join(errors[:4]) or "Inga matchande GTA VI-artiklar hittades just nu."
-            await safe_status_edit(status, "Kunde inte hitta källmaterial.\n\n" + detail[:2200])
-            return
-
-        phase = "manus"
-        await safe_status_edit(status, "📰 Källor hittade. Skriver ett kort faktamanus…")
-        script = await asyncio.wait_for(make_script(articles), timeout=22)
-        logging.info("/make script finished chars=%s", len(script))
-
-        phase = "videokälla"
-        await safe_status_edit(status, "🎮 Manus klart. Hämtar officiellt gameplay-klipp…")
+        logging.info("/make fast edit started chat_id=%s", message.chat.id)
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / "gta_vi_short.mp4"
+            await safe_status_edit(status, "🎮 Väljer verifierat GTA VI-klipp från cache…")
             clip, clip_url = await asyncio.wait_for(
-                asyncio.to_thread(download_source_clip, VIDEO_URLS, td),
-                timeout=38,
+                asyncio.to_thread(download_source_clip, VIDEO_URLS, td), timeout=25
             )
             if clip is None:
-                raise RuntimeError("Videokällorna svarade inte inom tidsgränsen eller blockerade Render. Lägg till en fungerande offentlig gameplay-videolänk i Render → Environment → GTA_VIDEO_URLS (högst två länkar testas per /make). Ingen bakgrundsvideo skickas.")
-
+                raise RuntimeError("Inget verifierat GTA VI-klipp finns. Vänta på cachehämtningen eller lägg till en direkt MP4-länk i GTA_DIRECT_VIDEO_URLS.")
             phase = "render"
-            await safe_status_edit(status, "🎬 Skapar cinematic GTA VI-edit med snabba klipp och musik…")
+            await safe_status_edit(status, "🎬 Snabbrenderar GTA VI-edit i 9:16 med musik…")
             await asyncio.wait_for(
-                asyncio.to_thread(render_video, script, output, clip, None),
-                timeout=100,
+                asyncio.to_thread(render_video, "", output, clip, None), timeout=65
             )
             if not output.is_file() or output.stat().st_size < 100_000:
                 raise RuntimeError("Videofilen blev tom eller för liten efter renderingen.")
-            logging.info("/make render finished size=%s", output.stat().st_size)
-
+            logging.info("/make fast render finished size=%s", output.stat().st_size)
             phase = "upload"
-            await safe_status_edit(status, "📤 Videon är klar. Skickar den till Telegram…")
-            # Send only the video: no source list, description, or credit block in Telegram.
-            await asyncio.wait_for(
-                message.answer_video(FSInputFile(output)),
-                timeout=90,
-            )
+            await safe_status_edit(status, "📤 Skickar färdig video till Telegram…")
+            await asyncio.wait_for(message.answer_video(FSInputFile(output)), timeout=60)
         await safe_status_delete(status)
-        logging.info("/make completed successfully")
+        logging.info("/make fast edit completed successfully")
     except asyncio.TimeoutError:
-        logging.exception("/make timeout at phase=%s", phase)
-        await safe_status_edit(status, 
-            f"⏱️ /make tog för lång tid i steget: {phase}.\n"
-            "Försök igen. Jag har lagt in timeout så boten inte ska fastna utan svar."
-        )
+        logging.exception("/make fast edit timeout at phase=%s", phase)
+        await safe_status_edit(status, f"⏱️ Snabbredigeringen tog för lång tid i steget: {phase}. Försök igen.")
     except Exception as exc:
-        logging.exception("/make failed at phase=%s", phase)
-        try:
-            await safe_status_edit(status, f"❌ /make misslyckades i steget {phase}: {str(exc)[:1200]}")
-        except Exception:
-            logging.exception("Could not update /make status message")
+        logging.exception("/make fast edit failed at phase=%s", phase)
+        await safe_status_edit(status, f"❌ /make misslyckades i steget {phase}: {str(exc)[:900]}")
 
 async def health(request):
     from aiohttp import web
